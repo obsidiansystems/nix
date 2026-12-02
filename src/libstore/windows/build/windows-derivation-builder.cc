@@ -1,6 +1,8 @@
 #include "nix/store/build/derivation-builder.hh"
 #include "build/derivation-builder-impl.hh"
 #include "nix/store/build/derivation-env-desugar.hh"
+#include "nix/store/builtins.hh"
+#include "nix/store/filetransfer.hh"
 #include "nix/store/local-store.hh"
 #include "nix/store/globals.hh"
 #include "nix/util/file-system.hh"
@@ -8,6 +10,8 @@
 #include "nix/util/os-string.hh"
 #include "nix/util/processes.hh"
 #include "nix/util/system-error.hh"
+
+#include <thread>
 
 #include <windows.h>
 
@@ -76,7 +80,9 @@ OsString escapeArg(OsString arg)
  * - no build user; the builder runs as whoever ran Nix
  * - no network isolation
  * - no recursive Nix (`submitOutput` throws)
- * - no content-addressed or fixed-output derivations
+ * - no floating content-addressed derivations, nor repairing valid outputs
+ * - builtin builders run on a thread, so their own log goes to our logger
+ *   and they cannot be killed
  *
  * Registering the outputs is `DerivationBuilderImpl::registerOutputs`, the
  * same code Unix runs, so reference scanning and the `allowedReferences`
@@ -173,6 +179,29 @@ private:
 
     /** Start the builder. Sets `pid`. */
     void spawnBuilder();
+
+    /**
+     * Run a builtin builder (`builtin:fetchurl` and the like) on
+     * `builtinThread`. Unix forks and calls it in the child; Windows cannot
+     * fork, so it runs in this process. Its log output goes to our logger
+     * rather than the build log, but its error, if any, goes into the build
+     * log, followed by EOF, just as a builder process's would.
+     */
+    void startBuiltin();
+
+    std::thread builtinThread;
+
+    /** The builtin builder's exit code, once `builtinThread` is done. */
+    int builtinStatus = 0;
+
+public:
+
+    ~WindowsDerivationBuilderImpl()
+    {
+        /* A thread still joinable at destruction calls `std::terminate`. */
+        if (builtinThread.joinable())
+            builtinThread.join();
+    }
 };
 
 void WindowsDerivationBuilderImpl::deleteStalePath(const std::filesystem::path & path)
@@ -333,22 +362,68 @@ void WindowsDerivationBuilderImpl::spawnBuilder()
     builderPipe.writeSide.close();
 }
 
+void WindowsDerivationBuilderImpl::startBuiltin()
+{
+    BuiltinBuilderContext ctx{
+        .drv = drv,
+        .hashedMirrors = settings.getLocalSettings().hashedMirrors,
+        .tmpDirInSandbox = tmpDir,
+    };
+
+    if (drv.builder == "builtin:fetchurl") {
+        try {
+            ctx.netrcData = readFile(fileTransferSettings.netrcFile.get());
+        } catch (SystemError &) {
+        }
+
+        if (auto & caFile = fileTransferSettings.caFile.get())
+            try {
+                ctx.caFileData = readFile(*caFile);
+            } catch (SystemError &) {
+            }
+    }
+
+    for (auto & [name, path] : scratchOutputs)
+        ctx.outputs.insert_or_assign(name, store->printStorePath(path));
+
+    std::string builtinName = drv.builder.substr(8);
+    auto builtin = get(RegisterBuiltinBuilder::builtinBuilders(), builtinName);
+    if (!builtin)
+        throw Error("unsupported builtin builder '%1%'", builtinName);
+
+    builtinThread = std::thread([this, ctx = std::move(ctx), builtin = *builtin]() {
+        try {
+            builtin(ctx);
+            builtinStatus = 0;
+        } catch (std::exception & e) {
+            try {
+                writeFull(builderPipe.writeSide.get(), e.what() + std::string("\n"), false);
+            } catch (...) {
+            }
+            builtinStatus = 1;
+        }
+        /* EOF on the log pipe is what tells the worker we are done. */
+        builderPipe.writeSide.close();
+    });
+}
+
 std::optional<Descriptor> WindowsDerivationBuilderImpl::startBuild()
 {
     /* There are no build users to contend over, so this never has to ask the
        caller to retry. */
 
-    if (drv.isBuiltin())
-        throw UnimplementedError("builtin builders are not yet supported on Windows");
-
-    for (auto & [name, output] : drv.outputs) {
-        auto * ia = std::get_if<DerivationOutput::InputAddressed>(&output.raw);
-        if (!ia)
+    for (auto & [name, status] : initialOutputs) {
+        if (!status.known)
             throw UnimplementedError(
-                "only input-addressed derivation outputs are supported on Windows, but output '%s' is not one", name);
+                "only derivation outputs whose path is known in advance (input-addressed or fixed-output) are supported on Windows, but output '%s' is not one",
+                name);
+        /* Without a sandbox, a valid path cannot be built over in place; Unix
+           builds to a fallback path and rewrites hashes, which we do not. */
+        if (status.known->isValid())
+            throw UnimplementedError("repairing output '%s' is not yet supported on Windows", name);
         /* Without a sandbox there is nowhere else to build, so the scratch
            path is the final one and `registerOutputs` has nothing to rewrite. */
-        scratchOutputs.insert_or_assign(name, ia->path);
+        scratchOutputs.insert_or_assign(name, status.known->path);
     }
 
     /* A fresh build directory per attempt. */
@@ -368,7 +443,10 @@ std::optional<Descriptor> WindowsDerivationBuilderImpl::startBuild()
 
     builderPipe.createAsyncPipe(ioport);
 
-    spawnBuilder();
+    if (drv.isBuiltin())
+        startBuiltin();
+    else
+        spawnBuilder();
 
     /* The pipe owns the read handle, so the caller gets the pipe itself rather
        than a duplicate that would be closed twice. */
@@ -379,6 +457,7 @@ std::optional<Descriptor> WindowsDerivationBuilderImpl::startBuild()
 
 bool WindowsDerivationBuilderImpl::killChild()
 {
+    /* A builtin builder is a thread here, which cannot be killed. */
     if (!pid)
         return false;
 
@@ -393,7 +472,12 @@ BuilderExit WindowsDerivationBuilderImpl::unprepareBuild()
 {
     /* The caller only gets here once the log pipe hit EOF, which means the
        builder closed its handles. Reap anyway, so the exit code is settled. */
-    int exitCode = pid.wait();
+    int exitCode;
+    if (builtinThread.joinable()) {
+        builtinThread.join();
+        exitCode = builtinStatus;
+    } else
+        exitCode = pid.wait();
 
     miscMethods->closeLogFile();
     miscMethods->childTerminated();
