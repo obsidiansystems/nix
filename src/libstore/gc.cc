@@ -576,6 +576,12 @@ void LocalStore::collectGarbage(const GCOptions & options, GCResults & results)
            by another process. We need to be sure that we can acquire an
            exclusive lock before deleting them. */
         if (baseName.find("tmp-", 0) == 0) {
+#ifdef _WIN32
+            /* Windows cannot lock a directory, so whoever is using it does
+               not hold a lock we could check for; never delete them. */
+            debug("skipping tempdir %s, which cannot be locked on Windows", PathFmt(realPath));
+            return;
+#endif
             /* TODO Reconsider whether Follow is the right choice, here */
             auto tmpDirFd = openDirectory(realPath, FinalSymlink::Follow);
             if (!tmpDirFd || !lockFile(tmpDirFd.value().get(), ltWrite, false)) {

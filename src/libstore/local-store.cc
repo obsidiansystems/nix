@@ -1455,7 +1455,14 @@ std::pair<std::filesystem::path, AutoCloseFD> LocalStore::createTempDirInStore()
             continue;
         }
         tmpDirFd = std::move(tmpDirFdOrError).value();
+#ifndef _WIN32
         lockedByUs = lockFile(tmpDirFd.get(), ltWrite, true);
+#else
+        /* Windows cannot lock a directory (`LockFileEx` rejects directory
+           handles), so the GC never deletes temporary directories there
+           instead. */
+        lockedByUs = true;
+#endif
     } while (!pathExists(tmpDirFn) || !lockedByUs);
     return {tmpDirFn, std::move(tmpDirFd)};
 }
