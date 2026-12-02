@@ -1,4 +1,6 @@
 #include "nix/util/file-system.hh"
+#include "nix/util/fs-sink.hh"
+#include "nix/util/source-accessor.hh"
 #include "nix/util/logging.hh"
 #include "nix/util/signals.hh"
 #include "nix/util/system-error.hh"
@@ -294,7 +296,29 @@ std::optional<PosixStat> maybeLstat(const std::filesystem::path & path)
 
 void movePath(const std::filesystem::path & src, const std::filesystem::path & dst)
 {
-    renameFile(src, dst);
+    using namespace nix::windows;
+
+    try {
+        renameFile(src, dst);
+    } catch (WinError & e) {
+        if (e.lastError != ERROR_SHARING_VIOLATION)
+            throw;
+        /* Something keeps the source's directory tree from being renamed even
+           though nothing inside it is open exclusively, typically a handle with
+           only attribute access, which sharing checks ignore but which still
+           pins its directory. Copying needs no rename of the tree, so copy, as
+           for a move across devices, and delete the source as best we can. */
+        debug("renaming %1% to %2% kept failing, copying instead", PathFmt(src), PathFmt(dst));
+        {
+            auto sink = RestoreSink::forPath(dst, /*startFsync=*/false);
+            copyRecursive(*makeFSSourceAccessor(src), CanonPath::root, sink);
+        }
+        try {
+            deletePath(src);
+        } catch (Error & e) {
+            debug("cannot delete %1% after copying it: %2%", PathFmt(src), e.msg());
+        }
+    }
 }
 
 void renameFile(const std::filesystem::path & src, const std::filesystem::path & dst)
@@ -304,58 +328,16 @@ void renameFile(const std::filesystem::path & src, const std::filesystem::path &
     /* Something else, typically an antivirus scanner looking at files just
        written, may briefly hold a file open, and renaming a directory fails
        while anything in it is open. So retry a sharing violation or a denied
-       access for a while, as e.g. Cargo and npm do, before giving up. */
+       access for a moment, as e.g. Cargo and npm do, before giving up. */
     DWORD delayMs = 10;
-    for (DWORD waitedMs = 0;; waitedMs += delayMs, delayMs = std::min<DWORD>(delayMs * 2, 1000)) {
+    for (DWORD waitedMs = 0;; waitedMs += delayMs, delayMs = std::min<DWORD>(delayMs * 2, 500)) {
         /* TODO: FileRenameInformationEx with FILE_RENAME_POSIX_SEMANTICS? */
         if (::MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING))
             return;
         auto lastError = GetLastError();
-        if ((lastError != ERROR_SHARING_VIOLATION && lastError != ERROR_ACCESS_DENIED) || waitedMs >= 30000)
+        if ((lastError != ERROR_SHARING_VIOLATION && lastError != ERROR_ACCESS_DENIED) || waitedMs >= 2000)
             throw WinError(lastError, "renaming %1% to %2%", PathFmt(src), PathFmt(dst));
-        /* A destination whose deletion is pending, because something still
-           has it open, refuses even to have its attributes read. */
-        DWORD dstAttrs = GetFileAttributesW(dst.c_str());
-        debug(
-            "renaming %1% to %2% failed (%3%), retrying in %4% ms; destination attributes %5%, error %6%",
-            PathFmt(src),
-            PathFmt(dst),
-            lastError,
-            delayMs,
-            dstAttrs,
-            dstAttrs == INVALID_FILE_ATTRIBUTES ? GetLastError() : 0);
-        /* FIXME temporary diagnostic: which of our own handles are inside
-           `src`. Our handles are small multiples of 4; `GetFileType` is safe
-           on any of them, and we only ask disk files for their path. */
-        if (waitedMs == 0) {
-            auto prefix = src.native();
-            for (uintptr_t h = 4; h < (1 << 16); h += 4) {
-                auto handle = reinterpret_cast<HANDLE>(h);
-                if (GetFileType(handle) != FILE_TYPE_DISK)
-                    continue;
-                wchar_t buf[1024];
-                auto len = GetFinalPathNameByHandleW(handle, buf, 1024, FILE_NAME_NORMALIZED);
-                if (len == 0 || len >= 1024)
-                    continue;
-                std::wstring_view p{buf, len};
-                if (p.find(prefix.substr(prefix.find(L':') - 1)) != p.npos)
-                    debug("open handle %1% inside %2%: %3%", h, PathFmt(src), os_string_to_string(OsString{p}));
-            }
-            /* And which entries someone, in any process, has open: those
-               cannot be opened exclusively for deletion. */
-            std::error_code ec;
-            std::vector<std::filesystem::path> entries{src};
-            for (auto & e : std::filesystem::recursive_directory_iterator{src, ec})
-                entries.push_back(e.path());
-            for (auto & e : entries) {
-                HANDLE probe = CreateFileW(
-                    e.c_str(), DELETE, 0, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-                if (probe == INVALID_HANDLE_VALUE)
-                    debug("cannot open %1% exclusively: error %2%", PathFmt(e), GetLastError());
-                else
-                    CloseHandle(probe);
-            }
-        }
+        debug("renaming %1% to %2% failed (%3%), retrying in %4% ms", PathFmt(src), PathFmt(dst), lastError, delayMs);
         checkInterrupt();
         Sleep(delayMs);
     }
