@@ -438,6 +438,13 @@ rec {
     }
     // {
 
+      # Tests of Nix on Windows, in a Windows ValidationOS VM.
+      windows-validation-os = import ../tests/windows-validation-os {
+        inherit lib nixpkgs;
+        system = "x86_64-linux";
+        nixComponents = nixComponentsFor.x86_64-linux.cross.x86_64-w64-mingw32;
+      };
+
       # Make sure that nix-env still produces the exact same result
       # on a particular version of Nixpkgs.
       evalNixpkgs =
