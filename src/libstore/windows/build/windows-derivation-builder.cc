@@ -10,6 +10,7 @@
 #include "nix/util/processes.hh"
 #include "nix/util/system-error.hh"
 
+#include <nlohmann/json.hpp>
 #include <thread>
 
 #include <windows.h>
@@ -79,7 +80,7 @@ OsString escapeArg(OsString arg)
  * - no build user; the builder runs as whoever ran Nix
  * - no network isolation
  * - no recursive Nix (`submitOutput` throws)
- * - no floating content-addressed derivations, nor repairing valid outputs
+ * - no repairing valid outputs
  * - builtin builders run on a thread, so their own log goes to our logger
  *   and they cannot be killed
  *
@@ -179,6 +180,9 @@ private:
     /** Start the builder. Sets `pid`. */
     void spawnBuilder();
 
+    /** Where a floating content-addressed output is built before `registerOutputs` moves it. */
+    StorePath makeFallbackPath(OutputNameView outputName);
+
     /**
      * Run a builtin builder (`builtin:fetchurl` and the like) on
      * `builtinThread`. Unix forks and calls it in the child; Windows cannot
@@ -267,7 +271,8 @@ OsString WindowsDerivationBuilderImpl::makeEnvBlock()
 
     /* The derivation's own environment wins over all of the above. */
     for (auto & [name, entry] : desugaredEnv.variables)
-        env[os(name)] = entry.prependBuildDirectory ? (tmpDir / os(entry.value)).native() : os(entry.value);
+        env[os(name)] = entry.prependBuildDirectory ? (tmpDir / os(entry.value)).native()
+                                                    : os(rewriteStrings(entry.value, inputRewrites));
 
     OsString block;
     for (auto & [name, value] : env) {
@@ -302,7 +307,7 @@ void WindowsDerivationBuilderImpl::spawnBuilder()
     OsString cmdline = escapeArg(string_to_os_string(std::string_view{drv.builder}));
     for (auto & arg : drv.args) {
         cmdline += L' ';
-        cmdline += escapeArg(string_to_os_string(std::string_view{arg}));
+        cmdline += escapeArg(string_to_os_string(rewriteStrings(arg, inputRewrites)));
     }
 
     auto envBlock = makeEnvBlock();
@@ -398,16 +403,28 @@ void WindowsDerivationBuilderImpl::startBuiltin()
     });
 }
 
+StorePath WindowsDerivationBuilderImpl::makeFallbackPath(OutputNameView outputName)
+{
+    /* The same bogus path type as Unix, so it cannot collide with a real one. */
+    auto pathType = "rewrite:" + std::string(drvPath.to_string()) + ":name:" + std::string(outputName);
+    return store->makeStorePath(pathType, Hash(HashAlgorithm::SHA256), outputPathName(drv.name, outputName));
+}
+
 std::optional<Descriptor> WindowsDerivationBuilderImpl::startBuild()
 {
     /* There are no build users to contend over, so this never has to ask the
        caller to retry. */
 
     for (auto & [name, status] : initialOutputs) {
-        if (!status.known)
-            throw UnimplementedError(
-                "only derivation outputs whose path is known in advance (input-addressed or fixed-output) are supported on Windows, but output '%s' is not one",
-                name);
+        if (!status.known) {
+            /* A floating content-addressed output: build at a placeholder path
+               and let `registerOutputs` hash it, rewrite self references and
+               move it to its final path, as Unix does. */
+            auto scratchPath = makeFallbackPath(name);
+            scratchOutputs.insert_or_assign(name, scratchPath);
+            inputRewrites[hashPlaceholder(name)] = store->printStorePath(scratchPath);
+            continue;
+        }
         /* Without a sandbox, a valid path cannot be built over in place; Unix
            builds to a fallback path and rewrites hashes, which we do not. */
         if (status.known->isValid())
@@ -421,9 +438,17 @@ std::optional<Descriptor> WindowsDerivationBuilderImpl::startBuild()
     tmpDir = createTempDir(defaultTempDir(), "nix-build");
 
     /* The files that "passAsFile", structured attrs and the like refer to,
-       by names relative to the build directory. */
+       by names relative to the build directory. The scratch paths have
+       backslashes, which `.attrs.json` needs escaped. */
+    StringMap jsonRewrites;
+    for (auto & [from, to] : inputRewrites) {
+        auto quoted = nlohmann::json(to).dump();
+        jsonRewrites.emplace(from, quoted.substr(1, quoted.size() - 2));
+    }
     for (const auto & [fileName, value] : desugaredEnv.extraFiles)
-        writeFile(tmpDir / OsFilename::fromPathThrowing(std::filesystem::path(fileName)).path(), value);
+        writeFile(
+            tmpDir / OsFilename::fromPathThrowing(std::filesystem::path(fileName)).path(),
+            rewriteStrings(value, fileName == ".attrs.json" ? jsonRewrites : inputRewrites));
 
     /* Clear anything a previous failed build left at the output paths. */
     for (auto & [name, status] : initialOutputs)
