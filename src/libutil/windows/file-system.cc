@@ -341,6 +341,20 @@ void renameFile(const std::filesystem::path & src, const std::filesystem::path &
                 if (p.find(prefix.substr(prefix.find(L':') - 1)) != p.npos)
                     debug("open handle %1% inside %2%: %3%", h, PathFmt(src), os_string_to_string(OsString{p}));
             }
+            /* And which entries someone, in any process, has open: those
+               cannot be opened exclusively for deletion. */
+            std::error_code ec;
+            std::vector<std::filesystem::path> entries{src};
+            for (auto & e : std::filesystem::recursive_directory_iterator{src, ec})
+                entries.push_back(e.path());
+            for (auto & e : entries) {
+                HANDLE probe = CreateFileW(
+                    e.c_str(), DELETE, 0, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+                if (probe == INVALID_HANDLE_VALUE)
+                    debug("cannot open %1% exclusively: error %2%", PathFmt(e), GetLastError());
+                else
+                    CloseHandle(probe);
+            }
         }
         checkInterrupt();
         Sleep(delayMs);
