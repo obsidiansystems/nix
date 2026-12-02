@@ -324,6 +324,24 @@ void renameFile(const std::filesystem::path & src, const std::filesystem::path &
             delayMs,
             dstAttrs,
             dstAttrs == INVALID_FILE_ATTRIBUTES ? GetLastError() : 0);
+        /* FIXME temporary diagnostic: which of our own handles are inside
+           `src`. Our handles are small multiples of 4; `GetFileType` is safe
+           on any of them, and we only ask disk files for their path. */
+        if (waitedMs == 0) {
+            auto prefix = src.native();
+            for (uintptr_t h = 4; h < (1 << 16); h += 4) {
+                auto handle = reinterpret_cast<HANDLE>(h);
+                if (GetFileType(handle) != FILE_TYPE_DISK)
+                    continue;
+                wchar_t buf[1024];
+                auto len = GetFinalPathNameByHandleW(handle, buf, 1024, FILE_NAME_NORMALIZED);
+                if (len == 0 || len >= 1024)
+                    continue;
+                std::wstring_view p{buf, len};
+                if (p.find(prefix.substr(prefix.find(L':') - 1)) != p.npos)
+                    debug("open handle %1% inside %2%: %3%", h, PathFmt(src), os_string_to_string(OsString{p}));
+            }
+        }
         checkInterrupt();
         Sleep(delayMs);
     }
