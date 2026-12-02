@@ -72,7 +72,12 @@ Result<AutoCloseFD, NativeError> openFileReadonly(const std::filesystem::path & 
         ::CreateFileW(
             path.c_str(),
             GENERIC_READ,
-            FILE_SHARE_READ | FILE_SHARE_DELETE,
+            /* Share writing too, as `open(O_RDONLY)` does not stop others
+               from writing on Unix. Without it, a directory opened here (e.g.
+               the store, by the store's accessor) cannot have anything
+               renamed into it while this is open, since that opens the
+               directory for writing. */
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             /*lpSecurityAttributes=*/nullptr,
             OPEN_EXISTING,
             /* `FILE_FLAG_BACKUP_SEMANTICS` so that directories can be opened
