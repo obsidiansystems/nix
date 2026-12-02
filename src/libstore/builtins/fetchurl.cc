@@ -17,9 +17,13 @@ static void builtinFetchurl(const BuiltinBuilderContext & ctx)
         writeFile(fileTransferSettings.netrcFile.get(), ctx.netrcData, 0600);
     }
 
-    auto caFilePath = ctx.tmpDirInSandbox / "ca-certificates.crt";
-    fileTransferSettings.caFile = std::optional<AbsolutePath>{caFilePath};
-    writeFile(caFilePath, ctx.caFileData, 0600);
+    /* Without any, leave curl to its default, which on Windows is the
+       system's certificate store. */
+    if (ctx.caFileData != "") {
+        auto caFilePath = ctx.tmpDirInSandbox / "ca-certificates.crt";
+        fileTransferSettings.caFile = std::optional<AbsolutePath>{caFilePath};
+        writeFile(caFilePath, ctx.caFileData, 0600);
+    }
 
     auto out = get(ctx.drv.outputs, "out");
     if (!out)

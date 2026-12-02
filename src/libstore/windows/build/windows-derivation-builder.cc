@@ -2,7 +2,6 @@
 #include "build/derivation-builder-impl.hh"
 #include "nix/store/build/derivation-env-desugar.hh"
 #include "nix/store/builtins.hh"
-#include "nix/store/filetransfer.hh"
 #include "nix/store/local-store.hh"
 #include "nix/store/globals.hh"
 #include "nix/util/file-system.hh"
@@ -370,18 +369,10 @@ void WindowsDerivationBuilderImpl::startBuiltin()
         .tmpDirInSandbox = tmpDir,
     };
 
-    if (drv.builder == "builtin:fetchurl") {
-        try {
-            ctx.netrcData = readFile(fileTransferSettings.netrcFile.get());
-        } catch (SystemError &) {
-        }
-
-        if (auto & caFile = fileTransferSettings.caFile.get())
-            try {
-                ctx.caFileData = readFile(*caFile);
-            } catch (SystemError &) {
-            }
-    }
+    /* Unlike Unix, we leave `netrcData` and `caFileData` empty: in this
+       process the builtin already sees our netrc and CA settings, and given
+       either it would point those global settings at copies in the build
+       directory, which goes away after the build. */
 
     for (auto & [name, path] : scratchOutputs)
         ctx.outputs.insert_or_assign(name, store->printStorePath(path));
