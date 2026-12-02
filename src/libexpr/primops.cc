@@ -2048,6 +2048,39 @@ static RegisterPrimOp primop_storePath({
     .impl = prim_storePath,
 });
 
+static void prim_storePathBaseName(EvalState & state, CallSite callSite, Value * const * args, Value & v)
+{
+    if (state.settings.pureEval)
+        state.error<EvalError>("'%s' is not allowed in pure evaluation mode", "builtins.storePathBaseName")
+            .atPos(noPos)
+            .debugThrow();
+
+    auto baseName = state.forceStringNoCtx(
+        *args[0], noPos, "while evaluating the first argument passed to 'builtins.storePathBaseName'");
+    StorePath storePath{baseName};
+    if (!state.storeFS->getMount(CanonPath(state.store->printStorePath(storePath))) && !settings.readOnlyMode)
+        state.store->getBuilder()->ensurePath(storePath);
+    NixStringContext context{NixStringContextElem::Opaque{.path = storePath}};
+    v.mkString(state.store->printStorePath(storePath), context, state.mem);
+}
+
+static RegisterPrimOp primop_storePathBaseName({
+    .name = "__storePathBaseName",
+    .args = {"baseName"},
+    .doc = R"(
+      Like [`builtins.storePath`](#builtins-storePath), but takes only the
+      store path's base name, e.g. `builtins.storePathBaseName
+      "f1d18v1y…-source"`, and so does not depend on where the store is.
+
+      On Windows the store is under `ProgramData`, a known folder whose
+      location differs between machines, so a full store path in an
+      expression would only work on some of them.
+
+      Not available in [pure evaluation mode](@docroot@/command-ref/conf-file.md#conf-pure-eval).
+    )",
+    .impl = prim_storePathBaseName,
+});
+
 static void prim_pathExists(EvalState & state, CallSite callSite, Value * const * args, Value & v)
 {
     auto & arg = *args[0];
