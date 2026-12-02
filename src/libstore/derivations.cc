@@ -302,7 +302,13 @@ void Derivation<Inputs, Out>::applyRewrites(const StringMap & rewrites)
     if (structuredAttrs) {
         // TODO rewrite the JSON AST properly, rather than dump parse round trip.
         auto [_, jsonS] = structuredAttrs->unparse();
-        jsonS = rewriteStrings(std::move(jsonS), rewrites);
+        /* Windows store paths have backslashes, which must be escaped inside a JSON string. */
+        StringMap jsonRewrites;
+        for (auto & [from, to] : rewrites) {
+            auto quoted = nlohmann::json(to).dump();
+            jsonRewrites.emplace(from, quoted.substr(1, quoted.size() - 2));
+        }
+        jsonS = rewriteStrings(std::move(jsonS), jsonRewrites);
         structuredAttrs = StructuredAttrs::parse(jsonS);
     }
 }
