@@ -7,6 +7,7 @@
 #include "nix/util/util.hh"
 #include "nix/util/system-error.hh"
 
+#include <algorithm>
 #include <span>
 
 #include <fileapi.h>
@@ -204,17 +205,26 @@ OsString readSymlinkTarget(HANDLE linkHandle)
     const wchar_t * target_start = &symlink.PathBuffer[name_offset / sizeof(wchar_t)];
     size_t target_len = name_length / sizeof(wchar_t);
 
-    return {target_start, target_len};
+    OsString target{target_start, target_len};
+    /* Windows only resolves a relative target separated by backslashes (tools such as bsdtar
+       write them so), while a NAR, like Unix, separates with slashes. */
+    if (symlink.Flags & 1)
+        std::ranges::replace(target, L'\\', L'/');
+    return target;
 }
 
 /**
  * Write symlink target to an open file handle using reparse point.
  *
  * @param handle Open file handle (must have GENERIC_WRITE access)
- * @param target The symlink target (what it points to)
+ * @param unixTarget The symlink target (what it points to), slash-separated
  */
-void writeSymlinkTarget(HANDLE handle, const std::filesystem::path & target)
+void writeSymlinkTarget(HANDLE handle, const std::filesystem::path & unixTarget)
 {
+    auto target = unixTarget;
+    if (target.is_relative())
+        target.make_preferred();
+
     /* Build the reparse data buffer for a symbolic link.
        Layout: SubstituteName and PrintName stored consecutively in PathBuffer.
        We use the same string for both. */
