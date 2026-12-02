@@ -206,10 +206,9 @@ OsString readSymlinkTarget(HANDLE linkHandle)
     size_t target_len = name_length / sizeof(wchar_t);
 
     OsString target{target_start, target_len};
-    /* Windows only resolves a relative target separated by backslashes (tools such as bsdtar
-       write them so), while a NAR, like Unix, separates with slashes. */
-    if (symlink.Flags & 1)
-        std::ranges::replace(target, L'\\', L'/');
+    /* Windows only resolves a target separated by backslashes (tools such as bsdtar write them
+       so), while a NAR, like Unix, separates with slashes. */
+    std::ranges::replace(target, L'\\', L'/');
     return target;
 }
 
@@ -222,8 +221,7 @@ OsString readSymlinkTarget(HANDLE linkHandle)
 void writeSymlinkTarget(HANDLE handle, const std::filesystem::path & unixTarget)
 {
     auto target = unixTarget;
-    if (target.is_relative())
-        target.make_preferred();
+    target.make_preferred();
 
     /* Build the reparse data buffer for a symbolic link.
        Layout: SubstituteName and PrintName stored consecutively in PathBuffer.
