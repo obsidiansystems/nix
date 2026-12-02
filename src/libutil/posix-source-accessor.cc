@@ -993,6 +993,16 @@ ref<SourceAccessor> makeFSSourceAccessor(std::filesystem::path root, MakeFSSourc
         return make_ref<PosixFileSourceAccessor>(std::move(fd).value(), std::move(root), params.trackLastModified, st);
 
     else if (S_ISDIR(st.st_mode)) {
+#ifdef _WIN32
+        /* `openFileReadonly` opened it as a file is opened, without letting
+           others write. Kept open for the accessor's lifetime, that would
+           keep anything from being renamed into the directory (which opens
+           it for writing), e.g. into the store for as long as the store's
+           accessor exists. Reopen it as directories are opened. */
+        fd = reopenDirectory(fd.value().get());
+        if (!fd)
+            throw NativeSysError(fd.error(), "opening directory %1%", PathFmt(root));
+#endif
         auto res = make_ref<PosixDirectorySourceAccessor>(
             std::move(fd).value(),
             std::move(root),
