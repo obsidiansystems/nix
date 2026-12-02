@@ -105,18 +105,78 @@ std::filesystem::path defaultTempDir()
     return std::filesystem::path(buf);
 }
 
-void deletePath(const std::filesystem::path & path)
+/**
+ * Not `std::filesystem::remove_all`, for two reasons. Windows refuses to
+ * delete a read-only file or directory, and every store path is read-only.
+ * And libstdc++ does not know about symlinks on Windows, so it would descend
+ * through a symlink to a directory and delete what it points to.
+ *
+ * So clear the read-only attribute as we go, delete reparse points
+ * (symlinks, junctions) as the links they are, and only recurse into real
+ * directories.
+ */
+static void deletePathInner(const std::filesystem::path & path, uint64_t & bytesFreed)
 {
-    std::error_code ec;
-    std::filesystem::remove_all(path, ec); // NOLINT(bugprone-unsafe-functions)
-    if (ec && ec != std::errc::no_such_file_or_directory)
-        throw SysError(ec.default_error_condition().value(), "recursively deleting %1%", PathFmt(path));
+    using namespace nix::windows;
+
+    checkInterrupt();
+
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info)) {
+        auto lastError = GetLastError();
+        if (lastError == ERROR_FILE_NOT_FOUND || lastError == ERROR_PATH_NOT_FOUND)
+            return;
+        throw WinError(lastError, "getting attributes of %1%", PathFmt(path));
+    }
+    auto attrs = info.dwFileAttributes;
+
+    if (attrs & FILE_ATTRIBUTE_READONLY)
+        if (!SetFileAttributesW(path.c_str(), attrs & ~FILE_ATTRIBUTE_READONLY))
+            throw WinError("making %1% writable", PathFmt(path));
+
+    bool isDir = attrs & FILE_ATTRIBUTE_DIRECTORY;
+
+    if (isDir && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        WIN32_FIND_DATAW entry;
+        HANDLE find = FindFirstFileW((path / L"*").c_str(), &entry);
+        if (find == INVALID_HANDLE_VALUE)
+            throw WinError("listing %1%", PathFmt(path));
+        std::vector<std::filesystem::path> children;
+        do {
+            std::wstring_view name{entry.cFileName};
+            if (name != L"." && name != L"..")
+                children.push_back(path / name);
+        } while (FindNextFileW(find, &entry));
+        auto lastError = GetLastError();
+        FindClose(find);
+        if (lastError != ERROR_NO_MORE_FILES)
+            throw WinError(lastError, "listing %1%", PathFmt(path));
+        for (auto & child : children)
+            deletePathInner(child, bytesFreed);
+    } else if (!isDir)
+        bytesFreed += (uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+
+    /* A symlink or junction to a directory is itself a directory, and is
+       removed as one, without touching what it points to. */
+    if (!(isDir ? RemoveDirectoryW(path.c_str()) : DeleteFileW(path.c_str())))
+        throw WinError("deleting %1%", PathFmt(path));
 }
 
 void deletePath(const std::filesystem::path & path, uint64_t & bytesFreed)
 {
     bytesFreed = 0;
-    deletePath(path);
+    try {
+        deletePathInner(path, bytesFreed);
+    } catch (Error & e) {
+        e.addTrace({}, "while recursively deleting %1%", PathFmt(path));
+        throw;
+    }
+}
+
+void deletePath(const std::filesystem::path & path)
+{
+    uint64_t dummy;
+    deletePath(path, dummy);
 }
 
 std::filesystem::path descriptorToPath(Descriptor handle)
