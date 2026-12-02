@@ -254,6 +254,63 @@ void windows::statFromFileInfo(
     st.st_gid = 0;
 }
 
+static std::filesystem::path executableStreamPath(const std::filesystem::path & path)
+{
+    OsString s = path.native();
+    s += L':';
+    s += windows::executableStreamName;
+    return std::filesystem::path{std::move(s)};
+}
+
+void windows::markExecutable(Descriptor fd)
+{
+    auto stream = executableStreamPath(descriptorToPath(fd));
+    HANDLE h = CreateFileW(
+        stream.c_str(),
+        GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL,
+        CREATE_ALWAYS,
+        0,
+        NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        throw WinError("marking %s executable", PathFmt(descriptorToPath(fd)));
+    CloseHandle(h);
+}
+
+bool windows::isMarkedExecutable(const std::filesystem::path & path)
+{
+    return GetFileAttributesW(executableStreamPath(path).c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+bool windows::isMarkedExecutable(Descriptor fd)
+{
+    /* Ask the handle for its streams rather than go by its path, which may
+       have changed since it was opened. Each entry is variable length. */
+    std::vector<std::byte> buf(16 * 1024);
+    while (!GetFileInformationByHandleEx(fd, FileStreamInfo, buf.data(), buf.size())) {
+        auto lastError = GetLastError();
+        /* No streams at all, as for a directory. */
+        if (lastError == ERROR_HANDLE_EOF)
+            return false;
+        if (lastError != ERROR_MORE_DATA || buf.size() > 16 * 1024 * 1024)
+            throw WinError(lastError, "listing the streams of %s", PathFmt(descriptorToPath(fd)));
+        buf.resize(buf.size() * 2);
+    }
+    std::wstring wanted = L":";
+    wanted += executableStreamName;
+    wanted += L":$DATA";
+    for (size_t off = 0;;) {
+        auto * info = reinterpret_cast<FILE_STREAM_INFO *>(buf.data() + off);
+        std::wstring_view name{info->StreamName, info->StreamNameLength / sizeof(wchar_t)};
+        if (name == wanted)
+            return true;
+        if (!info->NextEntryOffset)
+            return false;
+        off += info->NextEntryOffset;
+    }
+}
+
 static PosixStat statFromFileInfo(const WIN32_FILE_ATTRIBUTE_DATA & attrData)
 {
     using namespace nix::windows;
