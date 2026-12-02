@@ -339,7 +339,10 @@ PosixStat lstat(const std::filesystem::path & path)
     WIN32_FILE_ATTRIBUTE_DATA attrData;
     if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attrData))
         throw WinError("getting status of %s", PathFmt(path));
-    return statFromFileInfo(attrData);
+    auto st = statFromFileInfo(attrData);
+    if (S_ISREG(st.st_mode) && isMarkedExecutable(path))
+        st.st_mode |= 0111;
+    return st;
 }
 
 std::optional<PosixStat> maybeLstat(const std::filesystem::path & path)
@@ -353,7 +356,10 @@ std::optional<PosixStat> maybeLstat(const std::filesystem::path & path)
             return std::nullopt;
         throw WinError(lastError, "getting status of %s", PathFmt(path));
     }
-    return statFromFileInfo(attrData);
+    auto st = statFromFileInfo(attrData);
+    if (S_ISREG(st.st_mode) && isMarkedExecutable(path))
+        st.st_mode |= 0111;
+    return st;
 }
 
 void movePath(const std::filesystem::path & src, const std::filesystem::path & dst)
