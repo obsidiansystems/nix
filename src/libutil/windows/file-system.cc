@@ -1,6 +1,4 @@
 #include "nix/util/file-system.hh"
-#include "nix/util/fs-sink.hh"
-#include "nix/util/source-accessor.hh"
 #include "nix/util/logging.hh"
 #include "nix/util/signals.hh"
 #include "nix/util/system-error.hh"
@@ -364,29 +362,7 @@ std::optional<PosixStat> maybeLstat(const std::filesystem::path & path)
 
 void movePath(const std::filesystem::path & src, const std::filesystem::path & dst)
 {
-    using namespace nix::windows;
-
-    try {
-        renameFile(src, dst);
-    } catch (WinError & e) {
-        if (e.lastError != ERROR_SHARING_VIOLATION)
-            throw;
-        /* Something keeps the source's directory tree from being renamed even
-           though nothing inside it is open exclusively, typically a handle with
-           only attribute access, which sharing checks ignore but which still
-           pins its directory. Copying needs no rename of the tree, so copy, as
-           for a move across devices, and delete the source as best we can. */
-        debug("renaming %1% to %2% kept failing, copying instead", PathFmt(src), PathFmt(dst));
-        {
-            auto sink = RestoreSink::forPath(dst, /*startFsync=*/false);
-            copyRecursive(*makeFSSourceAccessor(src), CanonPath::root, sink);
-        }
-        try {
-            deletePath(src);
-        } catch (Error & e) {
-            debug("cannot delete %1% after copying it: %2%", PathFmt(src), e.msg());
-        }
-    }
+    renameFile(src, dst);
 }
 
 void renameFile(const std::filesystem::path & src, const std::filesystem::path & dst)
