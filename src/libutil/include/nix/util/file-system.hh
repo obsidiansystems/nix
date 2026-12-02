@@ -136,6 +136,23 @@ void statFromFileInfo(
     DWORD nFileSizeLow,
     DWORD nNumberOfLinks = 1);
 
+/**
+ * Windows has no executable bit, so Nix records it for a regular file as an
+ * empty alternate data stream of this name (`file:nix-executable`). That way
+ * a NAR's `executable` markers survive restoring it to disk and dumping it
+ * again, so its hash does too.
+ */
+constexpr std::wstring_view executableStreamName = L"nix-executable";
+
+/** Mark the regular file open as @p fd executable. */
+void markExecutable(Descriptor fd);
+
+/** Whether the regular file open as @p fd is marked executable. */
+bool isMarkedExecutable(Descriptor fd);
+
+/** Whether the regular file at @p path is marked executable. */
+bool isMarkedExecutable(const std::filesystem::path & path);
+
 } // namespace windows
 #endif
 
