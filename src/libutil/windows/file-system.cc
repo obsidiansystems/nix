@@ -313,7 +313,17 @@ void renameFile(const std::filesystem::path & src, const std::filesystem::path &
         auto lastError = GetLastError();
         if ((lastError != ERROR_SHARING_VIOLATION && lastError != ERROR_ACCESS_DENIED) || waitedMs >= 30000)
             throw WinError(lastError, "renaming %1% to %2%", PathFmt(src), PathFmt(dst));
-        debug("renaming %1% to %2% failed, retrying in %3% ms", PathFmt(src), PathFmt(dst), delayMs);
+        /* A destination whose deletion is pending, because something still
+           has it open, refuses even to have its attributes read. */
+        DWORD dstAttrs = GetFileAttributesW(dst.c_str());
+        debug(
+            "renaming %1% to %2% failed (%3%), retrying in %4% ms; destination attributes %5%, error %6%",
+            PathFmt(src),
+            PathFmt(dst),
+            lastError,
+            delayMs,
+            dstAttrs,
+            dstAttrs == INVALID_FILE_ATTRIBUTES ? GetLastError() : 0);
         checkInterrupt();
         Sleep(delayMs);
     }
