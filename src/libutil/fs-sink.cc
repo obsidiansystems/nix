@@ -221,15 +221,17 @@ void RestoreSink::createRegularFile(bool isExecutable, RegularFileCreatedCallbac
     auto crf = RestoreRegularFile(startFsync, std::move(fileFd));
     func(crf);
     crf.flush();
-    // Windows doesn't have a notion of executable file permissions we
-    // care about here, right?
-#ifndef _WIN32
     if (isExecutable) {
+#ifdef _WIN32
+        /* Windows has no executable bit, so it is kept in a stream beside
+           the file's data, for dumping the file again to give it back. */
+        windows::markExecutable(crf.fd.get());
+#else
         auto st = nix::fstat(crf.fd.get());
         if (fchmod(crf.fd.get(), st.st_mode | (S_IXUSR | S_IXGRP | S_IXOTH)) == -1)
             throw SysError("fchmod");
-    }
 #endif
+    }
     if (hooks)
         hooks->regularFileCreated(crf.fd.get(), isExecutable);
 }

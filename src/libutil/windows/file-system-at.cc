@@ -446,6 +446,8 @@ PosixStat fstat(Descriptor fd)
         info.nFileSizeHigh,
         info.nFileSizeLow,
         info.nNumberOfLinks);
+    if (S_ISREG(st.st_mode) && isMarkedExecutable(fd))
+        st.st_mode |= 0111;
 
     return st;
 }
