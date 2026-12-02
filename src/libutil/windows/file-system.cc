@@ -301,9 +301,22 @@ void renameFile(const std::filesystem::path & src, const std::filesystem::path &
 {
     using namespace nix::windows;
 
-    /* TODO: FileRenameInformationEx with FILE_RENAME_POSIX_SEMANTICS? */
-    if (!::MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING))
-        throw WinError("renaming %1% to %2%", PathFmt(src), PathFmt(dst));
+    /* Something else, typically an antivirus scanner looking at files just
+       written, may briefly hold a file open, and renaming a directory fails
+       while anything in it is open. So retry a sharing violation or a denied
+       access for a while, as e.g. Cargo and npm do, before giving up. */
+    DWORD delayMs = 10;
+    for (DWORD waitedMs = 0;; waitedMs += delayMs, delayMs = std::min<DWORD>(delayMs * 2, 1000)) {
+        /* TODO: FileRenameInformationEx with FILE_RENAME_POSIX_SEMANTICS? */
+        if (::MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING))
+            return;
+        auto lastError = GetLastError();
+        if ((lastError != ERROR_SHARING_VIOLATION && lastError != ERROR_ACCESS_DENIED) || waitedMs >= 30000)
+            throw WinError(lastError, "renaming %1% to %2%", PathFmt(src), PathFmt(dst));
+        debug("renaming %1% to %2% failed, retrying in %3% ms", PathFmt(src), PathFmt(dst), delayMs);
+        checkInterrupt();
+        Sleep(delayMs);
+    }
 }
 
 void createDir(const std::filesystem::path & path, [[maybe_unused]] mode_t mode)
