@@ -587,6 +587,16 @@ void replaceSymlink(const std::filesystem::path & target, const std::filesystem:
         } catch (std::filesystem::filesystem_error & e) {
             if (e.code() == std::errc::file_exists)
                 continue;
+#ifdef _WIN32
+            /* A directory symlink cannot replace a file symlink (or the other
+               way round) by renaming over it, as earlier Nix made a profile's
+               link a file symlink. Not atomic, as Windows has no way to be. */
+            if (e.code() == std::errc::not_a_directory || e.code() == std::errc::is_a_directory) {
+                std::filesystem::remove(link);
+                std::filesystem::rename(tmp, link);
+                break;
+            }
+#endif
             throw SystemError(e.code(), "renaming %1% to %2%", PathFmt(tmp), PathFmt(link));
         }
 
