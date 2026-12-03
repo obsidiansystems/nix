@@ -23,7 +23,9 @@ namespace nix {
 
 AutoCloseFD createUnixDomainSocket()
 {
-    AutoCloseFD fdSocket = toDescriptor(socket(
+    /* `fromSocket`, not `toDescriptor`: on Windows a socket is not a C runtime
+       file descriptor, and looking one up as such fails without an error. */
+    AutoCloseFD fdSocket = fromSocket(socket(
         PF_UNIX,
         SOCK_STREAM
 #ifdef SOCK_CLOEXEC
