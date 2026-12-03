@@ -192,6 +192,8 @@ private:
 
     /** Where a floating content-addressed output is built before `registerOutputs` moves it. */
     StorePath makeFallbackPath(OutputNameView outputName);
+    /** Where an output that is already valid is built again (`--check`, `--repair`). */
+    StorePath makeFallbackPath(const StorePath & path);
 
     /**
      * Run a builtin builder (`builtin:fetchurl` and the like) on
@@ -572,6 +574,12 @@ StorePath WindowsDerivationBuilderImpl::makeFallbackPath(OutputNameView outputNa
     return store->makeStorePath(pathType, Hash(HashAlgorithm::SHA256), outputPathName(drv.name, outputName));
 }
 
+StorePath WindowsDerivationBuilderImpl::makeFallbackPath(const StorePath & path)
+{
+    auto pathType = "rewrite:" + std::string(drvPath.to_string()) + ":" + std::string(path.to_string());
+    return store->makeStorePath(pathType, Hash(HashAlgorithm::SHA256), path.name());
+}
+
 std::optional<Descriptor> WindowsDerivationBuilderImpl::startBuild()
 {
     /* There are no build users to contend over, so this never has to ask the
@@ -587,10 +595,17 @@ std::optional<Descriptor> WindowsDerivationBuilderImpl::startBuild()
             inputRewrites[hashPlaceholder(name)] = store->printStorePath(scratchPath);
             continue;
         }
-        /* Without a sandbox, a valid path cannot be built over in place; Unix
-           builds to a fallback path and rewrites hashes, which we do not. */
-        if (status.known->isValid())
-            throw UnimplementedError("repairing output '%s' is not yet supported on Windows", name);
+        /* Without a sandbox, a valid path (or, when repairing, any present
+           one) cannot be built over in place. As Unix without a sandbox, build
+           at a fallback path, with the real hash rewritten to its hash in what
+           the builder sees; `registerOutputs` then checks or moves it. */
+        if (status.known->isPresent() && (buildMode == bmRepair || status.known->isValid())) {
+            auto scratchPath = makeFallbackPath(status.known->path);
+            deleteStalePath(store->toRealPath(scratchPath));
+            scratchOutputs.insert_or_assign(name, scratchPath);
+            inputRewrites[std::string(status.known->path.hashPart())] = std::string(scratchPath.hashPart());
+            continue;
+        }
         /* Without a sandbox there is nowhere else to build, so the scratch
            path is the final one and `registerOutputs` has nothing to rewrite. */
         scratchOutputs.insert_or_assign(name, status.known->path);
@@ -612,9 +627,10 @@ std::optional<Descriptor> WindowsDerivationBuilderImpl::startBuild()
             tmpDir / OsFilename::fromPathThrowing(std::filesystem::path(fileName)).path(),
             rewriteStrings(value, fileName == ".attrs.json" ? jsonRewrites : inputRewrites));
 
-    /* Clear anything a previous failed build left at the output paths. */
+    /* Clear anything a previous failed build left at the output paths, but
+       never a valid output being checked: that one builds elsewhere. */
     for (auto & [name, status] : initialOutputs)
-        if (status.known)
+        if (status.known && get(scratchOutputs, name) && *get(scratchOutputs, name) == status.known->path)
             deleteStalePath(store->toRealPath(status.known->path));
 
     /* Serve a Nix daemon to the builder for recursive Nix calls, as on Unix. */
