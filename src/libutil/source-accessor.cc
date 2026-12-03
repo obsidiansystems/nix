@@ -132,6 +132,14 @@ CanonPath SourceAccessor::resolveSymlinks(const CanonPath & path, SymlinkResolut
                     } else {
                         res.pop();
                     }
+#ifdef _WIN32
+                    /* A Windows target, `C:\Users\...` or `..\x`: split on
+                       either separator, and drop the drive, taking it to be
+                       the one this accessor is rooted at, the only one the
+                       evaluator reaches for now. Kept whole, it would be one
+                       component naming a drive, which no file name can. */
+                    target = std::filesystem::path(target).relative_path().generic_string();
+#endif
                     todo.splice(todo.begin(), tokenizeString<std::list<std::string>>(target, "/"));
                 }
             }
