@@ -295,6 +295,14 @@ void LocalStore::findRoots(const std::filesystem::path & path, std::filesystem::
 
     catch (std::filesystem::filesystem_error & e) {
         /* We only ignore permanent failures. */
+#ifdef _WIN32
+        /* Every user's roots are registered here, linking into their own homes: one we
+           cannot read is still a root, and ignoring it would delete what it keeps. */
+        if (e.code() == std::errc::permission_denied)
+            throw Error(
+                "cannot read GC root %1%, which another user may own; run the garbage collector as an administrator",
+                PathFmt(path));
+#endif
         if (e.code() == std::errc::permission_denied || e.code() == std::errc::no_such_file_or_directory
             || e.code() == std::errc::not_a_directory)
             printInfo("cannot read potential root %1%", PathFmt(path));
@@ -304,6 +312,12 @@ void LocalStore::findRoots(const std::filesystem::path & path, std::filesystem::
 
     catch (SystemError & e) {
         /* We only ignore permanent failures. */
+#ifdef _WIN32
+        if (e.is(std::errc::permission_denied))
+            throw Error(
+                "cannot read GC root %1%, which another user may own; run the garbage collector as an administrator",
+                PathFmt(path));
+#endif
         if (e.is(std::errc::permission_denied) || e.is(std::errc::no_such_file_or_directory)
             || e.is(std::errc::not_a_directory))
             printInfo("cannot read potential root %1%", PathFmt(path));
@@ -789,6 +803,11 @@ void LocalStore::collectGarbage(const GCOptions & options, GCResults & results)
             }
         }
         for (auto & path : topoSortPaths(visited)) {
+            /* Referrers come first, so a path kept below (a late temp
+               root, or one in use on Windows) has marked what it refers
+               to alive by the time we get there. */
+            if (alive.contains(path))
+                continue;
             if (!dead.insert(path).second)
                 continue;
             if (shouldDelete) {
@@ -819,8 +838,29 @@ void LocalStore::collectGarbage(const GCOptions & options, GCResults & results)
                     wakeup.notify_all();
                 });
                 try {
+#ifdef _WIN32
+                    /* Out of the way first, in one rename: Windows refuses
+                       it while a program runs from the path or holds a file
+                       in it open, which makes such a path a runtime root
+                       here, without the lsof Unix uses. And a refused delete
+                       can no longer leave an invalidated path half-deleted. */
+                    auto trashName = ".trash-" + std::string(path.to_string());
+                    try {
+                        std::filesystem::rename(
+                            config->realStoreDir.get() / std::string(path.to_string()),
+                            config->realStoreDir.get() / trashName);
+                    } catch (std::filesystem::filesystem_error & e) {
+                        printInfo("keeping '%s', which is in use (%s)", printStorePath(path), e.code().message());
+                        dead.erase(path);
+                        markAlive(path);
+                        continue;
+                    }
+                    invalidatePathChecked(path);
+                    deleteFromStore(trashName, true);
+#else
                     invalidatePathChecked(path);
                     deleteFromStore(path.to_string(), true);
+#endif
                     referrersCache.erase(path);
                 } catch (PathInUse & e) {
                     // If we end up here, it's likely a new occurrence
