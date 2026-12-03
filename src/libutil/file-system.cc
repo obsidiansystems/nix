@@ -588,10 +588,11 @@ void replaceSymlink(const std::filesystem::path & target, const std::filesystem:
             if (e.code() == std::errc::file_exists)
                 continue;
 #ifdef _WIN32
-            /* A directory symlink cannot replace a file symlink (or the other
-               way round) by renaming over it, as earlier Nix made a profile's
-               link a file symlink. Not atomic, as Windows has no way to be. */
-            if (e.code() == std::errc::not_a_directory || e.code() == std::errc::is_a_directory) {
+            /* Windows renames nothing over a directory symlink (access denied),
+               nor a directory symlink over a file symlink, which earlier Nix made
+               of profile links. Not atomic, as Windows has no way to be. */
+            if (e.code() == std::errc::not_a_directory || e.code() == std::errc::is_a_directory
+                || e.code() == std::errc::permission_denied) {
                 std::filesystem::remove(link);
                 std::filesystem::rename(tmp, link);
                 break;
