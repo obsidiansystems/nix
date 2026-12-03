@@ -9,6 +9,10 @@
 #include "nix/util/os-string.hh"
 #include "nix/util/processes.hh"
 #include "nix/util/system-error.hh"
+#include "nix/util/signals.hh"
+#include "nix/util/socket.hh"
+#include "nix/util/unix-domain-socket.hh"
+#include "nix/store/daemon.hh"
 
 #include <nlohmann/json.hpp>
 #include <thread>
@@ -79,7 +83,8 @@ OsString escapeArg(OsString arg)
  * - no sandbox, chroot, or filesystem isolation
  * - no build user; the builder runs as whoever ran Nix
  * - no network isolation
- * - no recursive Nix (`submitOutput` throws)
+ * - recursive Nix serves a daemon on a socket in the build directory, as on
+ *   Unix, but without a sandbox restricting what the builder sees
  * - no repairing valid outputs
  * - builtin builders run on a thread, so their own log goes to our logger
  *   and they cannot be killed
@@ -126,14 +131,22 @@ public:
         return inputPaths;
     }
 
+    /* As on Unix: the inputs, and what recursive Nix calls added during the
+       build, once added */
     bool isAllowed(const StorePath & path) override
     {
-        return inputPaths.count(path) > 0;
+        if (inputPaths.count(path))
+            return true;
+        auto state(state_.lock());
+        auto iter = state->addedPaths.find(path);
+        if (iter == state->addedPaths.end())
+            return false;
+        return iter->second.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
     }
 
-    bool isAllowed(const DrvOutput &) override
+    bool isAllowed(const DrvOutput & id) override
     {
-        return false;
+        return state_.lock()->addedDrvOutputs.count(id);
     }
 
     bool shouldModifySandbox() override
@@ -142,15 +155,12 @@ public:
         return false;
     }
 
-    void submitOutput(const SingleDerivedPath &, const OutputName &) override
-    {
-        throw UnimplementedError("recursive Nix is not yet supported on Windows");
-    }
+    void submitOutput(const SingleDerivedPath & path, const OutputName & output) override;
 
     void addDependencyImpl(const StorePath &) override
     {
-        /* Only reachable through recursive Nix, which `submitOutput` rejects. */
-        throw UnimplementedError("recursive Nix is not yet supported on Windows");
+        /* Without a sandbox, a path added to the store is already visible to
+           the builder, as on Unix without one. */
     }
 
     /* --- DerivationBuilder --- */
@@ -197,6 +207,33 @@ private:
     /** The builtin builder's exit code, once `builtinThread` is done. */
     int builtinStatus = 0;
 
+    /* --- Recursive Nix, as on Unix (`UnixDerivationBuilderImpl::startDaemon`) --- */
+
+    /** Whether the builder submits its outputs over the daemon (`builder-rpc-v0`). */
+    bool usingSubmitted = false;
+
+    /**
+     * Serve a Nix daemon to the builder on a socket in the build directory, for
+     * `recursive-nix` and `builder-rpc-v0`. Sets `daemonSocketPath` for the
+     * builder's environment.
+     */
+    void startDaemon();
+
+    /** Stop the daemon `startDaemon` started, if any, and wait for its threads. */
+    void stopDaemon();
+
+    AutoCloseFD daemonSocket;
+    std::filesystem::path daemonSocketPath;
+    std::thread daemonThread;
+
+    struct DaemonWorkerState
+    {
+        std::thread thread;
+        ref<std::atomic_flag> done;
+    };
+
+    std::vector<DaemonWorkerState> daemonWorkerThreads;
+
 public:
 
     ~WindowsDerivationBuilderImpl()
@@ -204,8 +241,119 @@ public:
         /* A thread still joinable at destruction calls `std::terminate`. */
         if (builtinThread.joinable())
             builtinThread.join();
+        try {
+            stopDaemon();
+        } catch (...) {
+            ignoreExceptionInDestructor();
+        }
     }
 };
+
+void WindowsDerivationBuilderImpl::submitOutput(const SingleDerivedPath & path, const OutputName & output)
+{
+    auto submittedOutputs(this->submittedOutputs.lock());
+
+    auto * opaque = std::get_if<SingleDerivedPath::Opaque>(&path.raw());
+    if (!opaque)
+        throw Error(
+            "Attempted to submit Built path '%s' for output '%s'.\n"
+            " Only Opaque paths are supported, see https://github.com/NixOS/nix/issues/12727",
+            path.to_string(*store),
+            output);
+
+    if (submittedOutputs->contains(output))
+        throw Error(
+            "Attempted to submit duplicate output '%s' (old '%s', new '%s')",
+            output,
+            store->printStorePath(*get(*submittedOutputs, output)),
+            store->printStorePath(opaque->path));
+
+    submittedOutputs->insert_or_assign(output, opaque->path);
+}
+
+void WindowsDerivationBuilderImpl::startDaemon()
+{
+    if (usingSubmitted)
+        experimentalFeatureSettings.require(Xp::DynamicDerivations);
+    else
+        experimentalFeatureSettings.require(Xp::RecursiveNix);
+
+    auto storeForDaemon = this->store->makeRecursiveNixStore(*this);
+
+    state_.lock()->addedPaths.clear();
+
+    daemonSocketPath = tmpDir / ".nix-socket";
+    daemonSocket = createUnixDomainSocket(daemonSocketPath, 0600);
+
+    auto recursiveFlag =
+        usingSubmitted ? daemon::RecursiveFlag::RecursiveSubmitted : daemon::RecursiveFlag::Recursive;
+
+    daemonThread = std::thread([this, storeForDaemon, recursiveFlag]() {
+        while (true) {
+            /* Accept a connection. `stopDaemon` closing the socket ends this. */
+            Socket remoteSocket = accept(toSocket(daemonSocket.get()), nullptr, nullptr);
+            if (remoteSocket == INVALID_SOCKET) {
+                if (WSAGetLastError() == WSAEINTR)
+                    continue;
+                break;
+            }
+            AutoCloseFD remote = fromSocket(remoteSocket);
+
+            debug("received daemon connection");
+
+            auto doneFlag = make_ref<std::atomic_flag>();
+
+            auto workerThread =
+                std::thread([this, doneFlag, storeForDaemon, remote{std::move(remote)}, recursiveFlag]() {
+                    try {
+                        miscMethods->processDaemonConnection(
+                            storeForDaemon, FdSource(remote.get()), FdSink(remote.get()), *this, recursiveFlag);
+                        debug("terminated daemon connection");
+                    } catch (const Interrupted &) {
+                        debug("interrupted daemon connection");
+                    } catch (...) {
+                        /* An exception escaping the thread would `std::terminate`. */
+                        ignoreExceptionExceptInterrupt();
+                    }
+
+                    doneFlag->test_and_set(std::memory_order_relaxed);
+                });
+
+            daemonWorkerThreads.push_back(
+                DaemonWorkerState{
+                    .thread = std::move(workerThread),
+                    .done = std::move(doneFlag),
+                });
+
+            /* Prune finished workers eagerly. */
+            for (auto it = daemonWorkerThreads.begin(); it != daemonWorkerThreads.end();) {
+                if (it->done->test(std::memory_order_relaxed) && it->thread.joinable()) {
+                    it->thread.join();
+                    it = daemonWorkerThreads.erase(it);
+                } else
+                    ++it;
+            }
+        }
+
+        debug("daemon shutting down");
+    });
+}
+
+void WindowsDerivationBuilderImpl::stopDaemon()
+{
+    /* Winsock has no `shutdown` that wakes a blocked `accept`; closing the
+       listening socket does, with an error that ends the accept loop. */
+    if (daemonSocket) {
+        closesocket(toSocket(daemonSocket.release()));
+    }
+
+    if (daemonThread.joinable())
+        daemonThread.join();
+
+    for (auto & [thread, doneFlag] : daemonWorkerThreads)
+        thread.join();
+    daemonWorkerThreads.clear();
+}
 
 void WindowsDerivationBuilderImpl::deleteStalePath(const std::filesystem::path & path)
 {
@@ -244,6 +392,12 @@ OsString WindowsDerivationBuilderImpl::makeEnvBlock()
     env[OS_STR("TEMPDIR")] = tmpDir.native();
     env[OS_STR("PWD")] = tmpDir.native();
     env[OS_STR("NIX_STORE")] = os(store->storeDir);
+    /* The daemon `startDaemon` serves, if any. Not a `unix://` URL in NIX_REMOTE:
+       a Windows path is not one; the daemon store reads the socket path from here. */
+    if (!daemonSocketPath.empty()) {
+        env[OS_STR("NIX_REMOTE")] = OS_STR("daemon");
+        env[OS_STR("NIX_DAEMON_SOCKET_PATH")] = daemonSocketPath.native();
+    }
     /* Many programs look for the user's profile, which a build has none of. */
     env[OS_STR("USERPROFILE")] = tmpDir.native();
 
@@ -463,6 +617,14 @@ std::optional<Descriptor> WindowsDerivationBuilderImpl::startBuild()
         if (status.known)
             deleteStalePath(store->toRealPath(status.known->path));
 
+    /* Serve a Nix daemon to the builder for recursive Nix calls, as on Unix. */
+    auto requiredFeatures = drvOptions.getRequiredSystemFeatures(drv);
+    usingSubmitted = requiredFeatures.count(drvFeatureBuilderRpcV0);
+    if (usingSubmitted && !type(drv).isCA())
+        throw Error("The builder-rpc-v0 feature may only be used with content-addressing derivations");
+    if (usingSubmitted || requiredFeatures.count("recursive-nix"))
+        startDaemon();
+
     miscMethods->openLogFile();
 
     builderPipe.createAsyncPipe(ioport);
@@ -502,6 +664,8 @@ BuilderExit WindowsDerivationBuilderImpl::unprepareBuild()
         exitCode = builtinStatus;
     } else
         exitCode = pid.wait();
+
+    stopDaemon();
 
     miscMethods->closeLogFile();
     miscMethods->childTerminated();
