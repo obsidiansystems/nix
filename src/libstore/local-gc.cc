@@ -116,6 +116,11 @@ Roots findRuntimeRootsUnchecked(const StoreDirConfig & config)
     readFileRoots("/proc/sys/kernel/modprobe", unchecked);
     readFileRoots("/proc/sys/kernel/fbsplash", unchecked);
     readFileRoots("/proc/sys/kernel/poweroff_cmd", unchecked);
+#elif defined(_WIN32)
+    /* No lsof and no /proc: nothing yet asks Windows which store files
+       processes have open (that would take enumerating every process's
+       modules and handles). Builds and Nix clients are covered by temp
+       roots, which the GC roots server collects. */
 #else
     // lsof can be prohibitively slow, so allow tests to disable it.
     if (getEnv("_NIX_TEST_NO_LSOF") != "1") {

@@ -247,6 +247,13 @@ void LocalStore::findRoots(const std::filesystem::path & path, std::filesystem::
         if (type == std::filesystem::file_type::unknown)
             type = std::filesystem::symlink_status(path).type();
 
+#ifdef _WIN32
+        /* libstdc++ does not know Windows symlinks, so it reports a
+           root's link as whatever it points to. Ask our own lstat. */
+        if (type != std::filesystem::file_type::symlink && isSymlink(path))
+            type = std::filesystem::file_type::symlink;
+#endif
+
         if (type == std::filesystem::file_type::directory) {
             for (auto & i : DirectoryIterator{path}) {
                 checkInterrupt();
@@ -419,9 +426,74 @@ void LocalStore::collectGarbage(const GCOptions & options, GCResults & results)
     createDirs(socketPath.parent_path());
     auto fdServer = createUnixDomainSocket(socketPath, 0666);
 
-    // TODO nonblocking socket on windows?
+    /* Serve one client: read store paths, one per line, record each as
+       a temp root and acknowledge it. */
+    auto serveClient = [&](Descriptor fdClient) {
+        FdSource source(fdClient);
+        while (true) {
+            try {
+                auto path = source.readLine();
+                auto storePath = maybeParseStorePath(path);
+                if (storePath) {
+                    debug("got new GC root '%s'", path);
+                    auto hashPart = storePath->hashPart();
+                    auto shared(_shared.lock());
+                    shared->tempRoots.emplace(hashPart);
+                    /* If this path is currently being
+                       deleted, then we have to wait until
+                       deletion is finished to ensure that
+                       the client doesn't start
+                       re-creating it before we're
+                       done. FIXME: ideally we would use a
+                       FD for this so we don't block the
+                       poll loop. */
+                    while (shared->pending == hashPart) {
+                        debug("synchronising with deletion of path '%s'", path);
+                        shared.wait(wakeup);
+                    }
+                } else
+                    printError("received garbage instead of a root from client");
+                writeFull(fdClient, "1", false);
+            } catch (BaseError & e) {
+                debug("reading GC root from client: %s", e.msg());
+                break;
+            }
+        }
+    };
+
 #ifdef _WIN32
-    throw UnimplementedError("External GC client not implemented yet");
+    /* No poll() over a socket and a pipe together here: a blocking
+       accept() loop instead, ended by closing the listening socket, and a
+       thread per client, ended by shutting its socket down. */
+    std::atomic<bool> stopping{false};
+    Sync<std::vector<std::pair<SOCKET, std::thread>>> connections;
+
+    std::thread serverThread([&]() {
+        while (true) {
+            SOCKET client = ::accept(toSocket(fdServer.get()), nullptr, nullptr);
+            if (client == INVALID_SOCKET) {
+                if (stopping)
+                    break;
+                continue;
+            }
+            debug("GC roots server accepted new client");
+            auto conn(connections.lock());
+            conn->emplace_back(client, std::thread([&, client]() { serveClient(fromSocket(client)); }));
+        }
+    });
+
+    Finally stopServer([&]() {
+        stopping = true;
+        wakeup.notify_all();
+        fdServer.close();
+        if (serverThread.joinable())
+            serverThread.join();
+        for (auto & [client, thread] : *connections.lock()) {
+            ::shutdown(client, SD_BOTH);
+            thread.join();
+            ::closesocket(client);
+        }
+    });
 #else
     if (fcntl(fdServer.get(), F_SETFL, fcntl(fdServer.get(), F_GETFL) | O_NONBLOCK) == -1)
         throw SysError("making socket %s non-blocking", PathFmt(socketPath));
@@ -493,36 +565,7 @@ void LocalStore::collectGarbage(const GCOptions & options, GCResults & results)
                     if (fcntl(fdClient.get(), F_SETFL, fcntl(fdClient.get(), F_GETFL) & ~O_NONBLOCK) == -1)
                         panic("Could not set non-blocking flag on client socket");
 
-                    FdSource source(fdClient.get());
-                    while (true) {
-                        try {
-                            auto path = source.readLine();
-                            auto storePath = maybeParseStorePath(path);
-                            if (storePath) {
-                                debug("got new GC root '%s'", path);
-                                auto hashPart = storePath->hashPart();
-                                auto shared(_shared.lock());
-                                shared->tempRoots.emplace(hashPart);
-                                /* If this path is currently being
-                                   deleted, then we have to wait until
-                                   deletion is finished to ensure that
-                                   the client doesn't start
-                                   re-creating it before we're
-                                   done. FIXME: ideally we would use a
-                                   FD for this so we don't block the
-                                   poll loop. */
-                                while (shared->pending == hashPart) {
-                                    debug("synchronising with deletion of path '%s'", path);
-                                    shared.wait(wakeup);
-                                }
-                            } else
-                                printError("received garbage instead of a root from client");
-                            writeFull(fdClient.get(), "1", false);
-                        } catch (BaseError & e) {
-                            debug("reading GC root from client: %s", e.msg());
-                            break;
-                        }
-                    }
+                    serveClient(fdClient.get());
                 });
 
                 auto [it, inserted] = conn->insert({fdClient_, std::move(clientThread)});
