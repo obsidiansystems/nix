@@ -261,7 +261,9 @@ OsString WindowsDerivationBuilderImpl::makeEnvBlock()
           "windir",
           "COMSPEC",
           "PATHEXT",
-          "PATH",
+          /* Windows' own spelling. Under `PATH`, nu keeps the inherited
+             value beside the `Path` it derives, and its children see a stale one. */
+          "Path",
           "NUMBER_OF_PROCESSORS",
           "OS",
           "PROCESSOR_ARCHITECTURE",
@@ -269,7 +271,13 @@ OsString WindowsDerivationBuilderImpl::makeEnvBlock()
         if (auto value = getEnvOs(os(name)))
             env[os(name)] = *value;
 
-    /* The derivation's own environment wins over all of the above. */
+    /* The derivation's own environment wins over all of the above, names compared without
+       case as Windows does: an inherited `Path` beside a derivation's `PATH` would leave
+       children seeing whichever comes first. */
+    for (auto & [name, entry] : desugaredEnv.variables) {
+        auto wide = os(name);
+        std::erase_if(env, [&](auto & kv) { return kv.first != wide && _wcsicmp(kv.first.c_str(), wide.c_str()) == 0; });
+    }
     for (auto & [name, entry] : desugaredEnv.variables)
         env[os(name)] = entry.prependBuildDirectory ? (tmpDir / os(entry.value)).native()
                                                     : os(rewriteStrings(entry.value, inputRewrites));
