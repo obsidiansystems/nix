@@ -460,6 +460,12 @@ Result<PosixDirectorySourceAccessor::OpenedParent, NativeError>
 PosixDirectorySourceAccessor::openParent(const CanonPath & path)
 {
     assert(!path.isRoot());
+#ifdef _WIN32
+    /* The evaluator's paths can have components such as `a:b` or `a\b`, which
+       name no file on Windows. `OsCanonPath` and `OsFilename` assert on them. */
+    for (auto component : path)
+        OsFilename::fromPortableThrowing(component);
+#endif
     /* Everything below is in OS-native terms: these are keys for a cache of
        real directory handles, not positions in the accessor's virtual
        namespace. `path` is the last portable thing we see. */
