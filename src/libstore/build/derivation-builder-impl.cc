@@ -804,8 +804,12 @@ struct LocalBuildingStore : BuildingStore
             [&] {
                 auto config = make_ref<LocalStore::Config>(*localStore.config);
                 config->pathInfoCacheSize = 0;
-                config->stateDir = "/no-such-path";
-                config->logDir = "/no-such-path";
+                /* At the root of the real state dir's: `/no-such-path`, or with
+                   the drive on Windows, without which it is not absolute. */
+                auto noSuchPath =
+                    std::filesystem::path(localStore.config->stateDir.get()).root_path() / "no-such-path";
+                config->stateDir = noSuchPath;
+                config->logDir = noSuchPath;
                 return config;
             }(),
             ref<LocalStore>(std::dynamic_pointer_cast<LocalStore>(localStore.shared_from_this())),
