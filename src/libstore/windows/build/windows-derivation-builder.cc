@@ -603,12 +603,16 @@ std::optional<Descriptor> WindowsDerivationBuilderImpl::startBuild()
             auto scratchPath = makeFallbackPath(status.known->path);
             deleteStalePath(store->toRealPath(scratchPath));
             scratchOutputs.insert_or_assign(name, scratchPath);
+            /* A floating output with a realisation is known too, but the builder
+               still sees its placeholder. */
+            inputRewrites[hashPlaceholder(name)] = store->printStorePath(scratchPath);
             inputRewrites[std::string(status.known->path.hashPart())] = std::string(scratchPath.hashPart());
             continue;
         }
         /* Without a sandbox there is nowhere else to build, so the scratch
            path is the final one and `registerOutputs` has nothing to rewrite. */
         scratchOutputs.insert_or_assign(name, status.known->path);
+        inputRewrites[hashPlaceholder(name)] = store->printStorePath(status.known->path);
     }
 
     /* A fresh build directory per attempt. */
