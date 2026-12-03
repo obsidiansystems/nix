@@ -225,9 +225,17 @@ void writeSymlinkTarget(HANDLE handle, const std::filesystem::path & unixTarget)
 
     /* Build the reparse data buffer for a symbolic link.
        Layout: SubstituteName and PrintName stored consecutively in PathBuffer.
-       We use the same string for both. */
+       The PrintName is the target as given, which `readSymlinkTarget`
+       prefers. The SubstituteName is what the system follows: for an
+       absolute target it must be an NT path (`\??\C:\...`), as
+       `CreateSymbolicLinkW` writes it, or every traversal fails with
+       ERROR_INVALID_NAME ("The filename, directory name, or volume label
+       syntax is incorrect"). */
+    bool relative = target.is_relative();
+    std::wstring substitute = (relative ? L"" : L"\\??\\") + target.native();
     size_t targetBytes = target.native().size() * sizeof(wchar_t);
-    size_t bufSize = offsetof(ReparseDataBuffer, SymbolicLinkReparseBuffer.PathBuffer) + targetBytes * 2;
+    size_t substituteBytes = substitute.size() * sizeof(wchar_t);
+    size_t bufSize = offsetof(ReparseDataBuffer, SymbolicLinkReparseBuffer.PathBuffer) + substituteBytes + targetBytes;
     std::vector<uint8_t> buf(bufSize, 0);
 
     auto * reparse = reinterpret_cast<ReparseDataBuffer *>(buf.data());
@@ -239,16 +247,15 @@ void writeSymlinkTarget(HANDLE handle, const std::filesystem::path & unixTarget)
     auto & symlink = reparse->SymbolicLinkReparseBuffer;
     /* SubstituteName comes first */
     symlink.SubstituteNameOffset = 0;
-    symlink.SubstituteNameLength = static_cast<unsigned short>(targetBytes);
+    symlink.SubstituteNameLength = static_cast<unsigned short>(substituteBytes);
     /* PrintName follows SubstituteName */
-    symlink.PrintNameOffset = static_cast<unsigned short>(targetBytes);
+    symlink.PrintNameOffset = static_cast<unsigned short>(substituteBytes);
     symlink.PrintNameLength = static_cast<unsigned short>(targetBytes);
     /* SYMLINK_FLAG_RELATIVE = 1 for relative symlinks, 0 for absolute */
-    symlink.Flags = target.is_relative() ? 1 : 0;
+    symlink.Flags = relative ? 1 : 0;
 
-    /* Copy target into PathBuffer twice (SubstituteName and PrintName) */
-    memcpy(symlink.PathBuffer, target.c_str(), targetBytes);
-    memcpy(reinterpret_cast<char *>(symlink.PathBuffer) + targetBytes, target.c_str(), targetBytes);
+    memcpy(symlink.PathBuffer, substitute.c_str(), substituteBytes);
+    memcpy(reinterpret_cast<char *>(symlink.PathBuffer) + substituteBytes, target.c_str(), targetBytes);
 
     DWORD bytesReturned;
     if (!DeviceIoControl(
@@ -374,6 +381,14 @@ void createUnknownSymlinkAt(Descriptor dirFd, const OsCanonPath & path, const Os
         if (result) {
             auto st = fstat(result.value().get());
             isDirectory = S_ISDIR(st.st_mode);
+        } else {
+            /* A handle-relative open does not follow a target that is itself
+               a symlink (`profile -> profile-1-link -> <store path>`), which
+               left profiles as file symlinks to directories that nothing
+               could traverse. Resolve it by path from the parent instead. */
+            std::error_code ec;
+            auto status = std::filesystem::status(descriptorToPath(parentFd) / targetPath, ec);
+            isDirectory = !ec && std::filesystem::is_directory(status);
         }
     }
 
