@@ -9,12 +9,7 @@ void IndirectRootStore::makeSymlink(const std::filesystem::path & link, const st
     /* Create directories up to `gcRoot'. */
     createDirs(link.parent_path());
 
-    /* Create the new symlink. */
-    auto tempLink = std::filesystem::path(link) += fmt(".tmp-%1%-%2%", getpid(), rand());
-    createSymlink(target, tempLink);
-
-    /* Atomically replace the old one. */
-    std::filesystem::rename(tempLink, link);
+    replaceSymlink(target, link);
 }
 
 std::filesystem::path IndirectRootStore::addPermRoot(const StorePath & storePath, const std::filesystem::path & _gcRoot)
