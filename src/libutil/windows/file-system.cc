@@ -22,13 +22,27 @@ namespace nix {
 void setWriteTime(
     const std::filesystem::path & path, time_t accessedTime, time_t modificationTime, std::optional<bool> optIsSymlink)
 {
-    // FIXME use `std::filesystem::last_write_time`.
-    //
-    // Would be nice to use std::filesystem unconditionally, but
-    // doesn't support access time just modification time.
-    //
-    // System clock vs File clock issues also make that annoying.
-    warn("Changing file times is not yet implemented on Windows, path is %s", PathFmt(path));
+    auto isSymlink = optIsSymlink ? *optIsSymlink : std::filesystem::is_symlink(path);
+    AutoCloseFD fd = ::CreateFileW(
+        path.c_str(),
+        FILE_WRITE_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        /*lpSecurityAttributes=*/nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | (isSymlink ? FILE_FLAG_OPEN_REPARSE_POINT : 0),
+        /*hTemplateFile=*/nullptr);
+    if (!fd)
+        throw windows::WinError("opening %s to change its times", PathFmt(path));
+    /* FILETIME counts 100ns intervals from 1601-01-01, 11644473600 seconds before the Unix epoch */
+    auto toFileTime = [](time_t t) {
+        ULARGE_INTEGER u;
+        u.QuadPart = (static_cast<ULONGLONG>(t) + 11644473600ULL) * 10000000ULL;
+        return FILETIME{.dwLowDateTime = u.LowPart, .dwHighDateTime = u.HighPart};
+    };
+    auto accessed = toFileTime(accessedTime);
+    auto modified = toFileTime(modificationTime);
+    if (!::SetFileTime(fd.get(), nullptr, &accessed, &modified))
+        throw windows::WinError("changing the times of %s", PathFmt(path));
 }
 
 Result<AutoCloseFD, NativeError> openDirectory(const std::filesystem::path & path, FinalSymlink finalSymlink)
