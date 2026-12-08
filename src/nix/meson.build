@@ -205,6 +205,10 @@ if host_machine.system() == 'darwin'
   link_args += '-Wl,-stack_size,0x3C00000'
 endif
 
+if host_machine.system() == 'windows'
+  sources += import('windows').compile_resources('nix.rc', depend_files : 'nix.exe.manifest')
+endif
+
 this_exe = executable(
   meson.project_name(),
   sources,
