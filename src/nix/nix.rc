@@ -1,0 +1,3 @@
+/* With LongPathsEnabled set, Windows lifts MAX_PATH (260) only for a process whose manifest opts in:
+ * a store path is already 45 characters under C:\ProgramData\nix\store, and boost's sources go past it */
+1 24 "nix.exe.manifest"
