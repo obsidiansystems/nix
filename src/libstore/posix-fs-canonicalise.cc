@@ -32,12 +32,10 @@ static void canonicaliseTimestampAndPermissions(const std::filesystem::path & pa
         }
     }
 
-#ifndef _WIN32 // TODO implement
     if (st.st_mtime != mtimeStore) {
         PosixStat st2 = st;
         st2.st_mtime = mtimeStore, setWriteTime(path, st2);
     }
-#endif
 }
 
 void canonicaliseTimestampAndPermissions(const std::filesystem::path & path)
