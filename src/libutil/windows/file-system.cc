@@ -228,11 +228,10 @@ time_t windows::fileTimeToUnixTime(const FILETIME & ft)
     ull.LowPart = ft.dwLowDateTime;
     ull.HighPart = ft.dwHighDateTime;
 
-    // file_clock on Windows matches FILETIME's epoch (1601-01-01) and resolution (100ns)
-    auto fileTP = std::chrono::file_clock::time_point{std::chrono::file_clock::duration{ull.QuadPart}};
-
-    auto sysTP = std::chrono::clock_cast<std::chrono::system_clock>(fileTP);
-    return std::chrono::system_clock::to_time_t(sysTP);
+    // FILETIME counts 100ns ticks from 1601-01-01. Only MSVC's file_clock shares that epoch
+    constexpr LONGLONG ticksPerSecond = 10'000'000;
+    constexpr LONGLONG unixEpochTicks = 11'644'473'600LL * ticksPerSecond;
+    return (static_cast<LONGLONG>(ull.QuadPart) - unixEpochTicks) / ticksPerSecond;
 }
 
 void windows::statFromFileInfo(
