@@ -683,11 +683,17 @@ void BinaryCacheStore::queryRealisationUncached(
 
 void BinaryCacheStore::registerDrvOutputUnchecked(const Realisation & info)
 {
+    /* Sign it with the cache's keys, as `addToStoreCommon` signs a
+       narinfo, so that substituters checking signatures accept it. */
+    Realisation signedInfo = info;
+    for (auto & signer : signers)
+        signedInfo.sign(signedInfo.id, *signer);
+
     if (diskCache)
-        diskCache->upsertRealisation(config.getReference().render(/*FIXME withParams=*/false), info);
+        diskCache->upsertRealisation(config.getReference().render(/*FIXME withParams=*/false), signedInfo);
     upsertFile(
-        makeRealisationPath(info.id),
-        static_cast<nlohmann::json>(static_cast<const UnkeyedRealisation &>(info)).dump(),
+        makeRealisationPath(signedInfo.id),
+        static_cast<nlohmann::json>(static_cast<const UnkeyedRealisation &>(signedInfo)).dump(),
         "application/json");
 }
 
