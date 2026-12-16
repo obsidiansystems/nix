@@ -59,17 +59,22 @@ ref<StoreConfig> resolveStoreConfig(StoreReference && storeURI)
                         unreachable();
                     }
                 } localFSStoreConfig{params};
-                if (
 #ifdef _WIN32
-                    _waccess
+                /* On Windows every administrator can write the state
+                   directory, which on Unix only root can: being able to is
+                   no sign of being the store's owner. A running daemon is
+                   used whenever there is one; the daemon itself is told
+                   `--store local`. */
+                if (pathExists(getDaemonSocketPath(localFSStoreConfig)))
+                    return make_ref<UDSRemoteStore::Config>(params);
+                else if (_waccess(localFSStoreConfig.stateDir.get().c_str(), R_OK | W_OK) == 0)
+                    return make_ref<LocalStore::Config>(params);
 #else
-                    access
-#endif
-                    (localFSStoreConfig.stateDir.get().c_str(), R_OK | W_OK)
-                    == 0)
+                if (access(localFSStoreConfig.stateDir.get().c_str(), R_OK | W_OK) == 0)
                     return make_ref<LocalStore::Config>(params);
                 else if (pathExists(getDaemonSocketPath(localFSStoreConfig)))
                     return make_ref<UDSRemoteStore::Config>(params);
+#endif
 #ifdef __linux__
                 else if (
                     !pathExists(localFSStoreConfig.stateDir.get()) && params.empty() && !isRootUser()
