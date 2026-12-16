@@ -71,6 +71,16 @@ static std::optional<SchemeAndAuthorityWithPath> splitSchemePrefixTo(std::string
 
 StoreReference StoreReference::parse(const std::string & uri, const StoreReference::Params & extraParams)
 {
+#ifdef _WIN32
+    /* `unix://C:/foo` has host `C` and an empty port, as for `file://`
+       (RFC 8089): a drive letter belongs in the path, `unix:///C:/foo`. */
+    if (auto sep = uri.find("://"); sep != uri.npos && uri.size() >= sep + 5
+        && std::isalpha(static_cast<unsigned char>(uri[sep + 3])) && uri[sep + 4] == ':')
+        throw UsageError(
+            "store URL '%s' has a drive letter where its host goes; did you mean '%s'?",
+            uri,
+            uri.substr(0, sep + 3) + "/" + uri.substr(sep + 3));
+#endif
     auto params = extraParams;
     try {
         auto parsedUri = parseURL(uri, /*lenient=*/true);

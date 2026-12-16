@@ -281,6 +281,12 @@ try {
 
     return result;
 } catch (boost::system::system_error & e) {
+    /* A Windows path, most likely; `C:/foo` needs no escaping. */
+    if (query.contains('\\'))
+        throw BadURL(
+            "invalid URI query '%s': %s; a backslash must be written as '%%5C', or use '/' in paths",
+            query,
+            e.code().message());
     throw BadURL("invalid URI query '%s': %s", query, e.code().message());
 }
 

@@ -191,6 +191,12 @@ void bind(Socket fd, const std::filesystem::path & path)
 
 void connect(Socket fd, const std::filesystem::path & path)
 {
+#ifdef _WIN32
+    /* Windows reports a missing socket file as `WSAENETDOWN`, "a socket
+       operation encountered a dead network", where Unix says `ENOENT`. */
+    if (!pathExists(path))
+        throw Error("cannot connect to socket at %s: it does not exist", PathFmt(path));
+#endif
     bindConnectProcHelper("connect", ::connect, connectAt, fd, path);
 }
 
