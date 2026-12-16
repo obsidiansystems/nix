@@ -5,6 +5,7 @@
 #include "nix/store/local-store.hh"
 #include "nix/store/globals.hh"
 #include "nix/util/file-system.hh"
+#include "nix/util/logging.hh"
 #include "nix/util/windows-async-pipe.hh"
 #include "nix/util/os-string.hh"
 #include "nix/util/processes.hh"
