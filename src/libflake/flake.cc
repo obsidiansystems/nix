@@ -970,7 +970,10 @@ void callFlake(EvalState & state, const LockedFlake & lockedFlake, Value & vRes)
 
         auto lockedNode = node.dynamic_pointer_cast<const LockedNode>();
 
-        auto [storePath, subdir] = state.store->toStorePath(sourcePath.path.abs());
+        auto inStore = state.maybeStorePathOf(sourcePath.path);
+        if (!inStore)
+            throw Error("flake input %s is not in the Nix store", sourcePath);
+        auto & [storePath, subdir] = *inStore;
 
         emitTreeAttrs(
             state,

@@ -674,7 +674,8 @@ string_t AttrCursor::getStringWithContext()
         const EvalState & state = root->state;
 
         if (sourcePath.accessor == state.rootFS) {
-            if (!state.store->isInStore(sourcePath.path.abs()))
+            auto inStore = state.maybeStorePathOf(sourcePath.path);
+            if (!inStore)
                 return {sourcePath.path.abs(), NixStringContext{}};
 
             /* Admittedly, a bit of a hack. Since flakes used to be eagerly copied to the store, the caller could
@@ -683,9 +684,9 @@ string_t AttrCursor::getStringWithContext()
                At the time of writing this hack, InstallableValue::toApp is the only caller and it uses
                string context to figure out what "lazy" paths to fetch to the store. Paths by themselves don't have
                context, but we can guess by looking up the "mount". */
-            auto [sp, _] = state.store->toStorePath(sourcePath.path.abs());
+            auto & [sp, _] = *inStore;
             NixStringContext context;
-            if (state.storeFS->getMount(CanonPath(state.store->printStorePath(sp))))
+            if (state.storeFS->getMount(state.storePath(sp).path))
                 context.insert(NixStringContextElem::Opaque{std::move(sp)});
             return {sourcePath.path.abs(), context};
         }

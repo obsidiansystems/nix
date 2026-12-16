@@ -648,7 +648,22 @@ public:
      * backwards compat, but for Windows and maybe also pure eval, we'll
      * probably want to do something different.
      */
-    SourcePath storePath(const StorePath & path);
+    SourcePath storePath(const StorePath & path) const;
+
+    /**
+     * The store directory as a path in the root filesystem. On Windows
+     * that is drive-relative, like every root filesystem path, rather
+     * than the native `storeDir`.
+     */
+    CanonPath storeDirPath() const;
+
+    static CanonPath storeDirPath(const std::string & storeDir);
+
+    /**
+     * The store path a root filesystem path is in, and the path within
+     * it; the inverse of `storePath`.
+     */
+    std::optional<std::pair<StorePath, CanonPath>> maybeStorePathOf(const CanonPath & path) const;
 
     /**
      * Allow access to a path.

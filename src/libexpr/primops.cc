@@ -88,7 +88,7 @@ StringMap EvalState::realiseContext(const NixStringContext & context, StorePathS
                     /* If the path happens to be mounted on the storeFS, that means it's lazy path string and would get
                        copied to the store on-demand (when referenced in a derivation). The string is equal to final
                        store path where the store object would end up (the path is hashed before mounting). */
-                    if (!storeFS->getMount(CanonPath(store->printStorePath(o.path))))
+                    if (!storeFS->getMount(storePath(o.path).path))
                         ensureValid(o.path);
                     if (maybePathsOut)
                         maybePathsOut->emplace(o.path);
@@ -2017,12 +2017,13 @@ static void prim_storePath(EvalState & state, CallSite callSite, Value * const *
     /* Resolve symlinks in ‘path’, unless ‘path’ itself is a symlink
        directly in the store.  The latter condition is necessary so
        e.g. nix-push does the right thing. */
-    if (!state.store->isStorePath(sourcePath.path.abs()))
+    if (auto sp = state.maybeStorePathOf(sourcePath.path); !sp || !sp->second.isRoot())
         sourcePath = sourcePath.resolveSymlinks(SymlinkResolution::Full);
-    if (!state.store->isInStore(sourcePath.path.abs()))
+    auto inStore = state.maybeStorePathOf(sourcePath.path);
+    if (!inStore)
         state.error<EvalError>("path '%1%' is not in the Nix store", sourcePath).atPos(noPos).debugThrow();
-    auto storePath = state.store->toStorePath(sourcePath.path.abs()).first;
-    if (!state.storeFS->getMount(CanonPath(state.store->printStorePath(storePath))) && !settings.readOnlyMode)
+    auto storePath = inStore->first;
+    if (!state.storeFS->getMount(state.storePath(storePath).path) && !settings.readOnlyMode)
         state.store->getBuilder()->ensurePath(storePath);
     context.insert(NixStringContextElem::Opaque{.path = storePath});
     v.mkString(sourcePath.path.abs(), context, state.mem);
@@ -2058,7 +2059,7 @@ static void prim_storePathBaseName(EvalState & state, CallSite callSite, Value *
     auto baseName = state.forceStringNoCtx(
         *args[0], noPos, "while evaluating the first argument passed to 'builtins.storePathBaseName'");
     StorePath storePath{baseName};
-    if (!state.storeFS->getMount(CanonPath(state.store->printStorePath(storePath))) && !settings.readOnlyMode)
+    if (!state.storeFS->getMount(state.storePath(storePath).path) && !settings.readOnlyMode)
         state.store->getBuilder()->ensurePath(storePath);
     NixStringContext context{NixStringContextElem::Opaque{.path = storePath}};
     v.mkString(state.store->printStorePath(storePath), context, state.mem);
@@ -2212,9 +2213,9 @@ static void prim_readFile(EvalState & state, CallSite callSite, Value * const * 
             .atPos(noPos)
             .debugThrow();
     StorePathSet refs;
-    if (state.store->isInStore(path.path.abs())) {
+    if (auto sp = state.maybeStorePathOf(path.path)) {
         try {
-            refs = state.store->queryPathInfo(state.store->toStorePath(path.path.abs()).first)->references;
+            refs = state.store->queryPathInfo(sp->first)->references;
         } catch (Error &) { // FIXME: should be InvalidPathError
         }
         // Re-scan references to filter down to just the ones that actually occur in the file.
@@ -2936,12 +2937,12 @@ static void addPath(
     try {
         StorePathSet refs;
 
-        if (path.accessor == state.rootFS && state.store->isInStore(path.path.abs()) && !context.empty()) {
+        if (path.accessor == state.rootFS && state.maybeStorePathOf(path.path) && !context.empty()) {
             // FIXME: handle CA derivation outputs (where path needs to
             // be rewritten to the actual output).
             auto rewrites = state.realiseContext(context);
             path = {path.accessor, CanonPath(rewriteStrings(path.path.abs(), rewrites))};
-            auto [storePath, subPath] = state.store->toStorePath(path.path.abs());
+            auto [storePath, subPath] = *state.maybeStorePathOf(path.path);
             try {
                 refs = state.store->queryPathInfo(storePath)->references;
             } catch (Error &) { // FIXME: should be InvalidPathError

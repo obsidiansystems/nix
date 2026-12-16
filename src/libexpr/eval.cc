@@ -283,7 +283,7 @@ EvalState::EvalState(
              exception, and make union source accessor
              catch it, so we don't need to do this hack.
            */
-          {CanonPath(store->storeDir), store->getFSAccessor(settings.pureEval)},
+          {storeDirPath(store->storeDir), store->getFSAccessor(settings.pureEval)},
       }))
     , rootFS([&] {
         /* In pure eval mode, we provide a filesystem that only
@@ -3480,9 +3480,9 @@ EvalState::resolveLookupPathPath(const LookupPath::Path & value0, bool initAcces
         /* Allow access to paths in the search path. */
         if (initAccessControl) {
             allowPathLegacy(path.path.abs());
-            if (store->isInStore(path.path.abs())) {
+            if (auto sp = maybeStorePathOf(path.path)) {
                 try {
-                    allowClosure(store->toStorePath(path.path.abs()).first);
+                    allowClosure(sp->first);
                 } catch (InvalidPath &) {
                 }
             }
