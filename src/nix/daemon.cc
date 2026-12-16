@@ -24,6 +24,10 @@
 #include "man-pages.hh"
 #include "stdio-descriptors-private.hh"
 
+#ifdef _WIN32
+#  include "nix/util/windows-service.hh"
+#endif
+
 #include <algorithm>
 #include <climits>
 #include <cstring>
@@ -750,6 +754,9 @@ struct CmdDaemon : StoreConfigCommand
     std::optional<TrustedFlag> isTrustedOpt = std::nullopt;
     bool processOps = false;
     std::optional<std::filesystem::path> socketPath;
+#ifdef _WIN32
+    bool service = false;
+#endif
 
     CmdDaemon()
     {
@@ -800,6 +807,18 @@ struct CmdDaemon : StoreConfigCommand
             )",
             .handler = {[&]() { processOps = true; }},
         });
+
+#ifdef _WIN32
+        addFlag({
+            .longName = "service",
+            .description = R"(
+              Run as a Windows service, started by the Service Control Manager.
+              Output goes to `daemon.log` in the Nix state directory.
+              Incompatible with `--stdio`.
+            )",
+            .handler = {&service, true},
+        });
+#endif
     }
 
     std::string description() override
@@ -823,6 +842,18 @@ struct CmdDaemon : StoreConfigCommand
     {
         if (stdio && socketPath)
             throw UsageError("'--stdio' and '--socket-path' are incompatible");
+#ifdef _WIN32
+        if (stdio && service)
+            throw UsageError("'--stdio' and '--service' are incompatible");
+        if (service) {
+            /* On interrupt, `serveUnixSocket` wakes and `daemonLoop` returns. */
+            windows::runAsService(
+                settings.nixStateDir / "daemon.log",
+                [&]() { runDaemon(std::move(storeConfig), DaemonMode{std::move(socketPath)}, isTrustedOpt, processOps); },
+                triggerInterrupt);
+            return;
+        }
+#endif
         runDaemon(
             std::move(storeConfig),
             stdio ? DaemonMode{StdIO{}} : DaemonMode{std::move(socketPath)},
