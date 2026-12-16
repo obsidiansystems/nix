@@ -165,7 +165,7 @@ const Bindings * MixEvalArgs::getAutoArgs(EvalState & state)
                 },
                 [&](const AutoArgString & arg) { v->mkString(arg.s, state.mem); },
                 [&](const AutoArgFile & arg) { v->mkString(readFile(arg.path.string()), state.mem); },
-                [&](const AutoArgStdin & arg) { v->mkString(readFile(STDIN_FILENO), state.mem); }},
+                [&](const AutoArgStdin & arg) { v->mkString(readFile(getStandardInput()), state.mem); }},
             arg);
         res.insert(state.symbols.create(name), v);
     }

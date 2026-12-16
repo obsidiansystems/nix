@@ -763,7 +763,7 @@ static void opRestore(Strings opFlags, Strings opArgs)
     if (opArgs.size() != 1)
         throw UsageError("only one argument allowed");
 
-    FdSource source(STDIN_FILENO);
+    FdSource source(getStandardInput());
     auto sink = RestoreSink::forPath(*opArgs.begin(), /*startFsync=*/false);
     parseDump(sink, source);
 }
@@ -791,7 +791,7 @@ static void opImport(Strings opFlags, Strings opArgs)
     if (!opArgs.empty())
         throw UsageError("no arguments expected");
 
-    FdSource source(STDIN_FILENO);
+    FdSource source(getStandardInput());
     auto paths = importPaths(*store, source, NoCheckSigs);
 
     for (auto & i : paths)

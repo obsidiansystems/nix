@@ -196,7 +196,7 @@ struct CmdKeyConvertSecretToPublic : Command
 
     void run() override
     {
-        SecretKey secretKey(drainFD(STDIN_FILENO));
+        SecretKey secretKey(drainFD(getStandardInput()));
         logger->stop();
         writeFull(getStandardOutput(), secretKey.toPublicKey().to_string());
     }
