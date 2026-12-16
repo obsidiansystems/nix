@@ -73,8 +73,16 @@ StoreConfigBase::StoreDirSetting::StoreDirSetting(Config * options, FilePathType
 
               switch (pathType) {
               case FilePathType::Unix:
+#ifndef _WIN32
                   return canonStoreDir(envOverrides.transform([](const auto & s) { return os_string_to_string(s); })
                                            .value_or(NIX_STORE_DIR));
+#else
+                  /* On Windows a store's directory is a native path even when
+                     the store is not a local file system (a binary cache, say):
+                     the local store's, as paths only copy between stores with
+                     the same one. */
+                  [[fallthrough]];
+#endif
 
               case FilePathType::Native:
                   return canonStoreDir(envOverrides.transform([](const auto & s) { return std::filesystem::path(s); })
@@ -111,7 +119,12 @@ std::string StoreConfigBase::StoreDirSetting::parse(const std::string & str) con
 
     switch (pathType) {
     case FilePathType::Unix:
+#ifndef _WIN32
         return canonStoreDir(str);
+#else
+        /* native on Windows, as the default above */
+        [[fallthrough]];
+#endif
     case FilePathType::Native:
         return canonStoreDir(std::filesystem::path(str));
     }
