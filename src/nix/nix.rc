@@ -1,3 +1,6 @@
 /* With LongPathsEnabled set, Windows lifts MAX_PATH (260) only for a process whose manifest opts in:
- * a store path is already 45 characters under C:\ProgramData\nix\store, and boost's sources go past it */
+ * a store path is already 45 characters under C:\ProgramData\nix\store, and boost's sources go past it.
+ * It also sets the process code page to UTF-8: Nix keeps paths as UTF-8 strings, which the narrow
+ * Win32 calls and std::filesystem::path otherwise read in the ANSI code page, so a file named
+ * with non-ASCII letters could be listed but not opened */
 1 24 "nix.exe.manifest"
