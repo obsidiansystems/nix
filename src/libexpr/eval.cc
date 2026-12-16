@@ -452,7 +452,7 @@ void EvalState::allowPathLegacy(const std::string & path)
 void EvalState::allowPath(const StorePath & storePath)
 {
     if (auto rootFS2 = rootFS.dynamic_pointer_cast<AllowListSourceAccessor>())
-        rootFS2->allowPrefix(CanonPath(store->printStorePath(storePath)));
+        rootFS2->allowPrefix(this->storePath(storePath).path);
 }
 
 void EvalState::allowClosure(const StorePath & storePath)
@@ -2751,6 +2751,14 @@ SourcePath EvalState::coerceToPath(const PosIdx pos, Value & v, NixStringContext
             if (effective.type() == nPath)
                 return effective.path();
             auto path = coerceToString(pos, effective, context, errorCtx, false, false, true).toOwned();
+#ifdef _WIN32
+            /* A store path as `printStorePath` spells it, like a derivation's
+               `outPath`. Not any native absolute path: those stay errors. */
+            if (store->isInStore(path)) {
+                auto [storePath, subPath] = store->toStorePath(path);
+                return this->storePath(storePath) / subPath;
+            }
+#endif
             if (path == "" || path[0] != '/')
                 error<EvalError>("string '%1%' doesn't represent an absolute path", path)
                     .withTrace(pos, errorCtx)
