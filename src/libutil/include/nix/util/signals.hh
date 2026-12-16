@@ -34,9 +34,21 @@ inline bool getInterrupted() noexcept
     return _isInterrupted;
 }
 
+/**
+ * `interruptCheck`, run in libutil itself. On Windows another DLL's code cannot read a
+ * `thread_local` from libutil (lld cannot auto-import native TLS), so it calls this.
+ */
+bool runInterruptCheck();
+
 inline bool isInterrupted()
 {
-    return _isInterrupted || (interruptCheck && interruptCheck());
+    return _isInterrupted ||
+#ifdef _WIN32
+           runInterruptCheck()
+#else
+           (interruptCheck && interruptCheck())
+#endif
+        ;
 }
 
 /**

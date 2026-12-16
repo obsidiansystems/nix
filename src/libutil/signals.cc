@@ -12,6 +12,11 @@ std::atomic<bool> _isInterrupted = false;
 
 thread_local std::function<bool()> interruptCheck;
 
+bool runInterruptCheck()
+{
+    return interruptCheck && interruptCheck();
+}
+
 void _interrupted()
 {
     /* Block user interrupts while an exception is being handled.
