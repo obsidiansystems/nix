@@ -493,7 +493,15 @@ Installables SourceExprCommand::parseInstallables(ref<Store> store, std::vector<
             auto prefix = std::move(prefix_);
             auto extendedOutputsSpec = std::move(extendedOutputsSpec_);
 
-            if (prefix.find('/') != std::string::npos) {
+            /* A path, maybe a store path; on Windows `\` separates too. */
+            if (prefix.find_first_of(
+#ifdef _WIN32
+                    "/\\"
+#else
+                    "/"
+#endif
+                    )
+                != std::string::npos) {
                 try {
                     result.push_back(
                         make_ref<InstallableDerivedPath>(
