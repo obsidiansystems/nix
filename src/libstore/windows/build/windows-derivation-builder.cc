@@ -591,6 +591,9 @@ AutoCloseFD WindowsDerivationBuilderImpl::startBuild()
                and let `registerOutputs` hash it, rewrite self references and
                move it to its final path, as Unix does. */
             auto scratchPath = makeFallbackPath(name);
+            /* The same path every attempt: what a failed one left there would
+               otherwise be in the next one's way. */
+            deleteStalePath(store->toRealPath(scratchPath));
             scratchOutputs.insert_or_assign(name, scratchPath);
             inputRewrites[hashPlaceholder(name)] = store->printStorePath(scratchPath);
             continue;
