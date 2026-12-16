@@ -8,6 +8,7 @@
 #include "nix/util/system-error.hh"
 
 #include <algorithm>
+#include <mutex>
 #include <span>
 
 #include <fileapi.h>
@@ -213,6 +214,30 @@ OsString readSymlinkTarget(HANDLE linkHandle)
 }
 
 /**
+ * Enable SeCreateSymbolicLinkPrivilege in this process's token, once.
+ *
+ * Writing a symlink reparse point needs it enabled, not just held. An
+ * elevated administrator's token has it enabled already, but others that
+ * hold it (SYSTEM's, as a service or EC2Launch's user data gets it) may have
+ * it disabled. Failing here is fine: setting the reparse point then reports
+ * the real problem.
+ */
+static void enableSymlinkPrivilege()
+{
+    static std::once_flag once;
+    std::call_once(once, [] {
+        HANDLE token;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token))
+            return;
+        TOKEN_PRIVILEGES privileges{.PrivilegeCount = 1};
+        privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        if (LookupPrivilegeValueW(nullptr, L"SeCreateSymbolicLinkPrivilege", &privileges.Privileges[0].Luid))
+            AdjustTokenPrivileges(token, FALSE, &privileges, 0, nullptr, nullptr);
+        CloseHandle(token);
+    });
+}
+
+/**
  * Write symlink target to an open file handle using reparse point.
  *
  * @param handle Open file handle (must have GENERIC_WRITE access)
@@ -257,6 +282,7 @@ void writeSymlinkTarget(HANDLE handle, const std::filesystem::path & unixTarget)
     memcpy(symlink.PathBuffer, substitute.c_str(), substituteBytes);
     memcpy(reinterpret_cast<char *>(symlink.PathBuffer) + substituteBytes, target.c_str(), targetBytes);
 
+    enableSymlinkPrivilege();
     DWORD bytesReturned;
     if (!DeviceIoControl(
             handle,
