@@ -750,20 +750,21 @@ std::filesystem::path urlPathToPath(std::span<const std::string> urlPath)
     if (it->empty()) {
         ++it;
         result = "/";
-#ifdef _WIN32
-        // On Windows, check if next segment is a drive letter (e.g., "C:").
-        // If it isn't then this is something like a UNC path rather than a
-        // DOS path.
-        if (it != urlPath.end()) {
-            std::filesystem::path segment{*it};
-            if (segment.has_root_name()) {
-                segment /= "/";
-                result = std::move(segment);
-                ++it;
-            }
-        }
-#endif
     }
+#ifdef _WIN32
+    // On Windows, check if the next segment is a drive letter (e.g., "C:"),
+    // which starts at that drive's root whether or not a "/" came before
+    // it: `path:C:/foo` as much as `path:/C:/foo`. Without one, a leading
+    // "/" is something like a UNC path rather than a DOS path.
+    if (it != urlPath.end()) {
+        std::filesystem::path segment{*it};
+        if (segment.has_root_name()) {
+            segment /= "/";
+            result = std::move(segment);
+            ++it;
+        }
+    }
+#endif
 
     // Append remaining segments
     for (; it != urlPath.end(); ++it)
