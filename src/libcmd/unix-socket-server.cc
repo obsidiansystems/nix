@@ -194,6 +194,15 @@ PeerInfo getPeerInfo(Descriptor remote)
 
     if (options.auxiliaryFd != INVALID_DESCRIPTOR)
         fds.push_back({.fd = options.auxiliaryFd, .events = POLLIN});
+#else
+    /* Nothing interrupts a blocking `accept`, so on interrupt wake it
+       with a connection of our own. */
+    auto wakeOnInterrupt = createInterruptCallback([&socketPath = options.socketPath]() {
+        try {
+            connect(socketPath);
+        } catch (...) {
+        }
+    });
 #endif
 
     //  Loop accepting connections.
@@ -238,6 +247,11 @@ PeerInfo getPeerInfo(Descriptor remote)
                         continue;
                     throw SysError("accepting connection");
                 }
+
+#ifdef _WIN32
+                /* Perhaps just `wakeOnInterrupt`'s connection. */
+                checkInterrupt();
+#endif
 
                 handler(std::move(remote));
             }

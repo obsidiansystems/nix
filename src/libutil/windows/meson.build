@@ -12,6 +12,7 @@ sources += files(
   'windows-async-pipe.cc',
   'windows-environment.cc',
   'windows-error.cc',
+  'windows-service.cc',
 )
 
 subdir('include/nix/util')

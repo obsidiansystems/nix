@@ -6,4 +6,5 @@ headers += files(
   'windows-async-pipe.hh',
   'windows-environment.hh',
   'windows-known-folders.hh',
+  'windows-service.hh',
 )
