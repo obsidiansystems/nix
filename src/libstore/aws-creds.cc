@@ -462,7 +462,16 @@ ref<AwsCredentialProvider> makeAwsCredentialsProvider()
 
 ref<AwsCredentialProvider> getAwsCredentialsProvider()
 {
+#ifdef _WIN32
+    /* Never destroyed. This library's static destructors run in
+       `DLL_PROCESS_DETACH`, after Windows has terminated every other
+       thread, and the provider's `ApiHandle` would then wait forever to
+       join the AWS event loop's threads: every command that used S3 hung
+       on exit. */
+    static auto & instance = *new ref<AwsCredentialProvider>(makeAwsCredentialsProvider());
+#else
     static auto instance = makeAwsCredentialsProvider();
+#endif
     return instance;
 }
 
