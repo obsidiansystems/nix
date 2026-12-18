@@ -6,6 +6,7 @@
 #include "nix/util/environment-variables.hh"
 #include "nix/util/thread-pool.hh"
 #include "nix/util/system-error.hh"
+#include "nix/util/unix-domain-socket.hh"
 #include "nix/util/logging.hh"
 
 #include <filesystem>
@@ -43,6 +44,27 @@ static bool canWrite(const std::filesystem::path & dir)
 #else
     return access(dir.c_str(), R_OK | W_OK) == 0;
 #endif
+}
+
+/**
+ * Whether we may connect to the daemon's socket `path`. Its existence is not
+ * enough: connecting needs write permission on the socket, which on Windows
+ * an AF_UNIX socket's ACL may well deny an ordinary user. So actually
+ * connect; the daemon sees a client that closes at once.
+ *
+ * TODO: when `auto` then settles on the daemon, reuse this connection
+ * instead of closing it and opening another.
+ */
+static bool canConnect(const std::filesystem::path & path)
+{
+    if (!pathExists(path))
+        return false;
+    try {
+        connect(path);
+        return true;
+    } catch (Error &) {
+        return false;
+    }
 }
 
 ref<Store> openStore()
@@ -93,7 +115,7 @@ ref<StoreConfig> resolveStoreConfig(StoreReference && storeURI)
                     }
                 } localFSStoreConfig{params};
                 bool canOpenLocal = canWrite(localFSStoreConfig.stateDir.get());
-                bool canOpenDaemon = pathExists(getDaemonSocketPath(localFSStoreConfig));
+                bool canOpenDaemon = canConnect(getDaemonSocketPath(localFSStoreConfig));
                 if (canOpenLocal && canOpenDaemon)
                     warn(
                         "store '%s' is ambiguous: both the local store and the daemon are usable; "
