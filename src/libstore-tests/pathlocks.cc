@@ -3,6 +3,9 @@
 #include "nix/store/pathlocks.hh"
 #include "nix/util/file-system.hh"
 #include "nix/util/tests/result.hh"
+#include "nix/util/finally.hh"
+#include "nix/util/users.hh"
+#include "nix/util/system-error.hh"
 
 namespace nix {
 
@@ -120,6 +123,27 @@ TEST_F(LockFileTest, directory)
     auto b = testing::valueOrFail(openDirectory(dir, FinalSymlink::DontFollow));
     ASSERT_TRUE(lockFile(a.get(), ltWrite, false));
     ASSERT_FALSE(lockFile(b.get(), ltWrite, false));
+}
+
+TEST_F(LockFileTest, openMissingWithoutCreate)
+{
+    ASSERT_FALSE(openLockFile(lockPath, false));
+}
+
+/**
+ * Failing to open a lock file must be an error then and there, not an
+ * invalid handle that fails later, on locking or unlocking it, as it did
+ * on Windows for a store whose big lock the user may only read.
+ */
+TEST_F(LockFileTest, openReadOnlyThrows)
+{
+    if (isRootUser())
+        GTEST_SKIP() << "root may write read-only files";
+    open();
+    std::filesystem::permissions(lockPath, std::filesystem::perms::owner_read);
+    Finally restore([&] { std::filesystem::permissions(lockPath, std::filesystem::perms::owner_all); });
+    ASSERT_THROW(openLockFile(lockPath, false), SystemError);
+    ASSERT_THROW(openLockFile(lockPath, true), SystemError);
 }
 
 } // namespace nix

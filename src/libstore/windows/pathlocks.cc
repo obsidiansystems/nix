@@ -43,8 +43,15 @@ AutoCloseFD openLockFile(const std::filesystem::path & path, bool create)
         create ? OPEN_ALWAYS : OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_POSIX_SEMANTICS,
         NULL);
-    if (desc.get() == INVALID_HANDLE_VALUE)
-        warn("%s: %s", PathFmt(path), std::to_string(GetLastError()));
+    /* As on Unix, failing to open is an error, except that a lock file we
+       were not asked to create may be missing. Returning the invalid handle
+       instead only made the caller fail later and more obscurely, on
+       locking it. */
+    if (desc.get() == INVALID_HANDLE_VALUE) {
+        auto lastError = GetLastError();
+        if (create || lastError != ERROR_FILE_NOT_FOUND)
+            throw windows::WinError(lastError, "opening lock file %1%", PathFmt(path));
+    }
 
     return desc;
 }
