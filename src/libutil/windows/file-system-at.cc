@@ -6,6 +6,7 @@
 #include "nix/util/source-accessor.hh"
 #include "nix/util/util.hh"
 #include "nix/util/system-error.hh"
+#include "nix/util/finally.hh"
 
 #include <algorithm>
 #include <mutex>
@@ -214,27 +215,39 @@ OsString readSymlinkTarget(HANDLE linkHandle)
 }
 
 /**
- * Enable SeCreateSymbolicLinkPrivilege in this process's token, once.
+ * Enable SeCreateSymbolicLinkPrivilege in the token the calling thread acts
+ * with: its impersonation token if it has one, else the process's.
  *
  * Writing a symlink reparse point needs it enabled, not just held. An
  * elevated administrator's token has it enabled already, but others that
- * hold it (SYSTEM's, as a service or EC2Launch's user data gets it) may have
- * it disabled. Failing here is fine: setting the reparse point then reports
- * the real problem.
+ * hold it (SYSTEM's, as a service or EC2Launch's user data gets it; a user
+ * granted the right, whose non-elevated token gets it disabled) may not.
+ * Done on every write rather than once, as it is cheap and a once-only
+ * attempt that failed early (or ran on another thread's token) is never
+ * retried. Failing here is fine: setting the reparse point then reports the
+ * real problem, with what this step said, which this returns.
  */
-static void enableSymlinkPrivilege()
+static std::string enableSymlinkPrivilege()
 {
-    static std::once_flag once;
-    std::call_once(once, [] {
-        HANDLE token;
+    HANDLE token;
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, TRUE, &token)) {
+        if (GetLastError() != ERROR_NO_TOKEN)
+            return fmt("opening the thread's token failed with error %d", GetLastError());
         if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token))
-            return;
-        TOKEN_PRIVILEGES privileges{.PrivilegeCount = 1};
-        privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-        if (LookupPrivilegeValueW(nullptr, L"SeCreateSymbolicLinkPrivilege", &privileges.Privileges[0].Luid))
-            AdjustTokenPrivileges(token, FALSE, &privileges, 0, nullptr, nullptr);
-        CloseHandle(token);
-    });
+            return fmt("opening the process's token failed with error %d", GetLastError());
+    }
+    Finally closeToken([&] { CloseHandle(token); });
+    TOKEN_PRIVILEGES privileges{.PrivilegeCount = 1};
+    privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    if (!LookupPrivilegeValueW(nullptr, L"SeCreateSymbolicLinkPrivilege", &privileges.Privileges[0].Luid))
+        return fmt("looking up SeCreateSymbolicLinkPrivilege failed with error %d", GetLastError());
+    /* AdjustTokenPrivileges succeeds even when the token doesn't hold the
+       privilege; then GetLastError says ERROR_NOT_ALL_ASSIGNED. */
+    if (!AdjustTokenPrivileges(token, FALSE, &privileges, 0, nullptr, nullptr))
+        return fmt("enabling SeCreateSymbolicLinkPrivilege failed with error %d", GetLastError());
+    if (GetLastError() == ERROR_NOT_ALL_ASSIGNED)
+        return "this user does not hold SeCreateSymbolicLinkPrivilege (the 'Create symbolic links' user right)";
+    return "";
 }
 
 /**
@@ -282,7 +295,7 @@ void writeSymlinkTarget(HANDLE handle, const std::filesystem::path & unixTarget)
     memcpy(symlink.PathBuffer, substitute.c_str(), substituteBytes);
     memcpy(reinterpret_cast<char *>(symlink.PathBuffer) + substituteBytes, target.c_str(), targetBytes);
 
-    enableSymlinkPrivilege();
+    auto privilegeProblem = enableSymlinkPrivilege();
     DWORD bytesReturned;
     if (!DeviceIoControl(
             handle,
@@ -292,8 +305,11 @@ void writeSymlinkTarget(HANDLE handle, const std::filesystem::path & unixTarget)
             nullptr,
             0,
             &bytesReturned,
-            nullptr))
-        throw WinError("setting reparse point for symlink");
+            nullptr)) {
+        if (privilegeProblem.empty())
+            throw WinError("setting reparse point for symlink");
+        throw WinError("setting reparse point for symlink (%s)", privilegeProblem);
+    }
 }
 
 /**
