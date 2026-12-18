@@ -226,6 +226,13 @@ OsString readSymlinkTarget(HANDLE linkHandle)
  * attempt that failed early (or ran on another thread's token) is never
  * retried. Failing here is fine: setting the reparse point then reports the
  * real problem, with what this step said, which this returns.
+ *
+ * It must be enabled before the handle the reparse point is set on is
+ * opened, not merely before `FSCTL_SET_REPARSE_POINT`: NTFS checks the
+ * privilege against the token as it was when the handle was opened, so
+ * enabled only afterwards the write still fails with
+ * ERROR_PRIVILEGE_NOT_HELD. (`CreateSymbolicLinkW` likewise enables it
+ * before opening.)
  */
 static std::string enableSymlinkPrivilege()
 {
@@ -253,10 +260,13 @@ static std::string enableSymlinkPrivilege()
 /**
  * Write symlink target to an open file handle using reparse point.
  *
- * @param handle Open file handle (must have GENERIC_WRITE access)
+ * @param handle Open file handle (must have GENERIC_WRITE access), opened
+ * after `enableSymlinkPrivilege`
  * @param unixTarget The symlink target (what it points to), slash-separated
+ * @param privilegeProblem What `enableSymlinkPrivilege` said, for the error
  */
-void writeSymlinkTarget(HANDLE handle, const std::filesystem::path & unixTarget)
+void writeSymlinkTarget(
+    HANDLE handle, const std::filesystem::path & unixTarget, const std::string & privilegeProblem)
 {
     auto target = unixTarget;
     target.make_preferred();
@@ -295,7 +305,6 @@ void writeSymlinkTarget(HANDLE handle, const std::filesystem::path & unixTarget)
     memcpy(symlink.PathBuffer, substitute.c_str(), substituteBytes);
     memcpy(reinterpret_cast<char *>(symlink.PathBuffer) + substituteBytes, target.c_str(), targetBytes);
 
-    auto privilegeProblem = enableSymlinkPrivilege();
     DWORD bytesReturned;
     if (!DeviceIoControl(
             handle,
@@ -332,10 +341,11 @@ bool isReparsePoint(HANDLE handle)
  * the symlink. If that fails, delete it again, as there is no symlink
  * to leave behind, only an empty file or directory.
  */
-void writeNewSymlinkTarget(HANDLE handle, const std::filesystem::path & target)
+void writeNewSymlinkTarget(
+    HANDLE handle, const std::filesystem::path & target, const std::string & privilegeProblem)
 {
     try {
-        writeSymlinkTarget(handle, target);
+        writeSymlinkTarget(handle, target, privilegeProblem);
     } catch (...) {
         FILE_DISPOSITION_INFO disposition{.DeleteFile = TRUE};
         if (!SetFileInformationByHandle(handle, FileDispositionInfo, &disposition, sizeof(disposition)))
@@ -367,10 +377,11 @@ void createFileSymlinkAt(Descriptor dirFd, const OsCanonPath & path, const OsStr
        with it, an existing directory would fail with
        `STATUS_FILE_IS_A_DIRECTORY` (access denied) rather than as already
        existing. */
+    auto privilegeProblem = enableSymlinkPrivilege();
     auto handle =
         ntOpenAt(dirFd, path.c_str(), GENERIC_WRITE | DELETE | SYNCHRONIZE, FILE_OPEN_REPARSE_POINT, FILE_CREATE);
 
-    writeNewSymlinkTarget(handle.get(), target);
+    writeNewSymlinkTarget(handle.get(), target, privilegeProblem);
 }
 
 void createDirectorySymlinkAt(Descriptor dirFd, const OsCanonPath & path, const OsString & target)
@@ -380,6 +391,7 @@ void createDirectorySymlinkAt(Descriptor dirFd, const OsCanonPath & path, const 
     assert(!path.empty());
 
     /* Create the directory that will become the symlink */
+    auto privilegeProblem = enableSymlinkPrivilege();
     auto handle = ntOpenAt(
         dirFd,
         path.c_str(),
@@ -387,7 +399,7 @@ void createDirectorySymlinkAt(Descriptor dirFd, const OsCanonPath & path, const 
         FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
         FILE_CREATE);
 
-    writeNewSymlinkTarget(handle.get(), target);
+    writeNewSymlinkTarget(handle.get(), target, privilegeProblem);
 }
 
 void createUnknownSymlinkAt(Descriptor dirFd, const OsCanonPath & path, const OsString & target)
