@@ -3,6 +3,9 @@
 #include "nix/store/store-open.hh"
 #include "nix/store/store-reference.hh"
 #include "nix/store/local-store.hh"
+#include "nix/store/uds-remote-store.hh"
+#include "nix/util/environment-variables.hh"
+#include "nix/util/users.hh"
 #include "nix/store/globals.hh"
 #include "nix/util/file-system.hh"
 #include "nix/util/finally.hh"
@@ -57,6 +60,42 @@ TEST(StoreOpen, resolveStoreConfig_auto_withParams)
     auto * localConfig = dynamic_cast<LocalStore::Config *>(config.get());
     ASSERT_NE(localConfig, nullptr);
     EXPECT_EQ(localConfig->getStateDir(), stateDir);
+}
+
+/**
+ * A state directory we may add files to is not enough for `auto` to pick
+ * the local store: on Windows every user may add files to subdirectories
+ * of `C:\ProgramData`, but not write the big lock an administrator made.
+ * Such a user should get the daemon.
+ */
+TEST(StoreOpen, resolveStoreConfig_auto_readOnlyBigLock)
+{
+    if (isRootUser())
+        GTEST_SKIP() << "root may write read-only files";
+    if (getEnvOs(OS_STR("NIX_DAEMON_SOCKET_PATH")))
+        GTEST_SKIP() << "NIX_DAEMON_SOCKET_PATH is set";
+
+    auto tmpDir = createTempDir();
+    AutoDelete delTmpDir(tmpDir, true);
+    auto stateDir = tmpDir / "var/nix";
+    createDirs(stateDir / "db");
+    createDirs(stateDir / "daemon-socket");
+    writeFile(stateDir / "daemon-socket" / "socket", "");
+    auto bigLock = stateDir / "db" / "big-lock";
+    writeFile(bigLock, "");
+    std::filesystem::permissions(bigLock, std::filesystem::perms::owner_read);
+    Finally restore([&] { std::filesystem::permissions(bigLock, std::filesystem::perms::owner_all); });
+
+    StoreReference ref{
+        .variant = StoreReference::Auto{},
+        .params = {{"state", stateDir.string()}},
+    };
+
+    auto config = resolveStoreConfig(std::move(ref));
+
+    auto * udsConfig = dynamic_cast<UDSRemoteStore::Config *>(config.get());
+    ASSERT_NE(udsConfig, nullptr);
+    EXPECT_EQ(udsConfig->path, stateDir / "daemon-socket" / "socket");
 }
 
 } // namespace nix

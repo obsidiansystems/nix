@@ -19,13 +19,13 @@
 namespace nix {
 
 /**
- * Whether we may create files in the directory `dir`, as opening the store
- * directly needs. On Windows `_waccess` would only look at the read-only
- * attribute, so the directory is opened for adding files instead: that
- * honours its ACL and our token, so an administrator whose token UAC
- * filtered may not, and an elevated one may, as `sudo` on Unix.
+ * Whether we may create files in the directory `dir`. On Windows `_waccess`
+ * would only look at the read-only attribute, so the directory is opened
+ * for adding files instead: that honours its ACL and our token, so an
+ * administrator whose token UAC filtered may not, and an elevated one may,
+ * as `sudo` on Unix.
  */
-static bool canWrite(const std::filesystem::path & dir)
+static bool canWriteDir(const std::filesystem::path & dir)
 {
 #ifdef _WIN32
     HANDLE handle = CreateFileW(
@@ -43,6 +43,48 @@ static bool canWrite(const std::filesystem::path & dir)
 #else
     return access(dir.c_str(), R_OK | W_OK) == 0;
 #endif
+}
+
+/**
+ * Whether we may open the existing file `file` for reading and writing,
+ * going by its ACL and our token on Windows as above.
+ */
+static bool canWriteFile(const std::filesystem::path & file)
+{
+#ifdef _WIN32
+    HANDLE handle = CreateFileW(
+        file.c_str(),
+        GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+        return false;
+    CloseHandle(handle);
+    return true;
+#else
+    return access(file.c_str(), R_OK | W_OK) == 0;
+#endif
+}
+
+/**
+ * Whether we may open the local store in `stateDir` directly, rather than
+ * through the daemon.
+ *
+ * Adding files to the state directory is not enough: on Windows
+ * `C:\ProgramData` lets every user add files and subdirectories, which its
+ * subdirectories inherit, while the files in them stay read-only to users
+ * other than their creator. So when the store has a big lock, which opening
+ * it takes first, that must be writable too.
+ */
+static bool canOpenLocalStore(const std::filesystem::path & stateDir)
+{
+    if (!canWriteDir(stateDir))
+        return false;
+    auto bigLock = stateDir / "db" / "big-lock";
+    return !pathExists(bigLock) || canWriteFile(bigLock);
 }
 
 ref<Store> openStore()
@@ -92,7 +134,7 @@ ref<StoreConfig> resolveStoreConfig(StoreReference && storeURI)
                         unreachable();
                     }
                 } localFSStoreConfig{params};
-                if (canWrite(localFSStoreConfig.stateDir.get()))
+                if (canOpenLocalStore(localFSStoreConfig.stateDir.get()))
                     return make_ref<LocalStore::Config>(params);
                 else if (pathExists(getDaemonSocketPath(localFSStoreConfig)))
                     return make_ref<UDSRemoteStore::Config>(params);
