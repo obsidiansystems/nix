@@ -92,9 +92,19 @@ ref<StoreConfig> resolveStoreConfig(StoreReference && storeURI)
                         unreachable();
                     }
                 } localFSStoreConfig{params};
-                if (canWrite(localFSStoreConfig.stateDir.get()))
+                bool canOpenLocal = canWrite(localFSStoreConfig.stateDir.get());
+                bool canOpenDaemon = pathExists(getDaemonSocketPath(localFSStoreConfig));
+                if (canOpenLocal && canOpenDaemon)
+                    warn(
+                        "store '%s' is ambiguous: both the local store and the daemon are usable; "
+                        "Defaulting to the local store for now, but this may become an error in the future. "
+                        "Choose explicitly, e.g. by passing '%s' or '%s', to silence this warning.",
+                        Magenta("auto"),
+                        Magenta("--store local"),
+                        Magenta("--store daemon"));
+                if (canOpenLocal)
                     return make_ref<LocalStore::Config>(params);
-                else if (pathExists(getDaemonSocketPath(localFSStoreConfig)))
+                else if (canOpenDaemon)
                     return make_ref<UDSRemoteStore::Config>(params);
 #ifdef __linux__
                 else if (
