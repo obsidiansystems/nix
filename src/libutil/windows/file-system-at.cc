@@ -238,8 +238,8 @@ static std::string enableSymlinkPrivilege()
 {
     HANDLE token;
     if (!OpenThreadToken(GetCurrentThread(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, TRUE, &token)) {
-        if (GetLastError() != ERROR_NO_TOKEN)
-            return fmt("opening the thread's token failed with error %d", GetLastError());
+        if (auto error = GetLastError(); error != ERROR_NO_TOKEN)
+            return fmt("opening the thread's token failed with error %d", error);
         if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token))
             return fmt("opening the process's token failed with error %d", GetLastError());
     }
