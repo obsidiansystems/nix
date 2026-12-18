@@ -20,15 +20,32 @@
 namespace nix {
 
 /**
- * Whether we may create files in the directory `dir`, as opening the store
- * directly needs. On Windows `_waccess` would only look at the read-only
- * attribute, so the directory is opened for adding files instead: that
- * honours its ACL and our token, so an administrator whose token UAC
- * filtered may not, and an elevated one may, as `sudo` on Unix.
+ * Whether we may open the store in the state directory `dir` directly. On
+ * Windows `_waccess` would only look at the read-only attribute, so we try
+ * what opening the store does first, opening `db\big-lock` for writing:
+ * that honours its ACL and our token, so an administrator whose token UAC
+ * filtered may not, and an elevated one may, as `sudo` on Unix. The
+ * directory alone says too little: under `C:\ProgramData` every user may
+ * add files to it while the lock stays the administrators'. Only before the
+ * lock exists is the directory opened for adding files instead.
  */
 static bool canWrite(const std::filesystem::path & dir)
 {
 #ifdef _WIN32
+    HANDLE lock = CreateFileW(
+        (dir / "db" / "big-lock").c_str(),
+        GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (lock != INVALID_HANDLE_VALUE) {
+        CloseHandle(lock);
+        return true;
+    }
+    if (auto error = GetLastError(); error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
+        return false;
     HANDLE handle = CreateFileW(
         dir.c_str(),
         FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY,
